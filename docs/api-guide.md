@@ -1,0 +1,519 @@
+# Supported APIs and batch workloads
+
+[Back to the quick start](../README.md)
+
+Begin with the independent [DataFrame and Spark SQL examples](../README.md#4-provide-your-fabric-ids).
+The [current qualification](development.md#current-validation) covers both SDK
+and explicit custom transport; it does not expand the API subset below.
+
+## How it works
+
+A preview Python connector for **SQL and batch DataFrame workloads on
+Microsoft Fabric Spark**. It uses the real OSS Spark Connect client and an
+automatically managed, authenticated local bridge to execute ordinary PySpark
+through existing Fabric Livy APIs. No remote adapter, hosted gateway, local Java,
+or Fabric platform changes are required.
+
+Microsoft's Fabric Livy SDK is now the default API backend. Install the separate
+SDK and connector wheels from [dist](../dist); the custom REST backend remains an
+explicit fallback. See [installation](installation.md#install) and [SDK migration](installation.md#fabric-livy-sdk-default).
+
+## Supported scope
+
+Use familiar Spark SQL and DataFrame APIs to discover data, run batch analytics,
+read and write remote data, manage views and table structure, and retrieve typed
+results locally. The connector also supports owned cache/checkpoint state,
+selected stateless ML transforms, and opt-in Python/pandas execution on compatible
+remote runtimes.
+
+### Capabilities at a glance
+
+| Capability | What you can do |
+| --- | --- |
+| [SQL and DataFrame analytics](#dataframe-api-equivalent) | Filter, project, join, combine, aggregate, pivot and window data; inspect schemas and execution plans |
+| [Expressions and broadcast](#analytics-expressions-generators-and-broadcast) | Use supported scalar functions, sequence/map/hash/random expressions, generator aliases and broadcast joins |
+| [Typed results](#dataframe-api-equivalent) | Retrieve rows, Arrow tables and pandas DataFrames, or iterate a bounded materialized result |
+| [Catalog and namespaces](#catalog-discovery) | Discover logical Fabric schemas, tables, views, columns and functions; use SQL `SHOW`/`DESCRIBE`, existence checks and namespace selection/setup |
+| [Remote file readers](advanced-usage.md#remote-file-readers) | Read CSV, JSON, Parquet and text with schemas, inference, options and multiple remote paths |
+| [Small local DataFrames](#small-local-dataframes) | Create DataFrames from Python, pandas, NumPy or Arrow data, with configurable row/byte limits |
+| [Session SQL settings](#session-scoped-sql-settings) | Get/set/unset five supported settings, including shuffle partitions, adaptive execution, broadcast threshold, timezone and ANSI mode |
+| [Views and table lifecycle](#views-and-table-lifecycle) | Create/replace/drop views; rename, alter or truncate tables; manage supported columns and table properties |
+| [Batch writes](#batch-writes) | Use V1/V2 writers, merge and SQL writes for supported remote tables and file formats |
+| [Cache and checkpoints](advanced-usage.md#owned-cache-and-checkpoint-state) | Cache/persist/unpersist in classic sessions; create owned local checkpoints in classic/HC or durable checkpoints with an explicit classic-session storage root |
+| [Stateless ML](advanced-usage.md#stateless-ml-transformers) | Compose Tokenizer, RegexTokenizer, StopWordsRemover and Binarizer through standard `pyspark.ml` APIs |
+| [Python and pandas execution](advanced-usage.md#opt-in-python-and-pandas-execution) | Opt into scalar Python/pandas UDFs, registration, and pandas/Arrow map, grouped and cogrouped operations on remote PySpark 4.1.x with matching Python 3.13 major/minor and bundled cloudpickle |
+| [Session modes](sessions.md#optional-high-concurrency) | Use classic sessions, optional healthy [warm reuse](sessions.md#optional-livy-session-reuse), or HC with an owned REPL per client |
+| [Authentication](installation.md#authentication) | Choose Azure CLI, interactive browser, client secret, client certificate or an access token; select an existing published Fabric Environment |
+| [Development tools](troubleshooting.md#debugging-in-vs-code) | Use debugger-safe helper mode, [adapter logging](troubleshooting.md#optional-adapter-logging), the local Log Explorer and runnable [examples](examples.md#examples) |
+| [Workload validation](advanced-usage.md#reader-and-benchmark-validation) | Run generated-data checks, validate remote reader fixtures, or compare benchmark results with supplied trusted answers |
+
+The connector targets [Fabric Runtime 2.0](https://learn.microsoft.com/en-us/fabric/data-engineering/runtime-2-0),
+with Spark 4.1 and Python 3.13, through the pinned `pyspark-client==4.1.1`.
+It implements a documented Spark Connect subset. Python execution is disabled
+by default and requires remote PySpark 4.1.x, local/remote Python 3.13
+major/minor agreement, and an exact bundled cloudpickle match (3.1.2 for this
+client). Ordinary analytics does not establish Python UDF compatibility.
+See [current validation](development.md#current-validation) for tested capabilities and runtime
+coverage, and the sections below for each API's prerequisites.
+
+**Streaming is not supported**, including readers, writers, query control, and
+callbacks. Other exclusions are JDBC reads/writes and arbitrary data-source providers,
+catalog APIs outside the documented subset, global temporary views, parameterized SQL,
+public cancellation, concurrent actions within one session, and process-restart recovery.
+Supported SQL can read provider-qualified remote paths.
+
+The returned objects are upstream Spark Connect DataFrames. An inherited method
+being visible does not mean its execution plan is supported: unsupported plans,
+functions, options, and unknown protocol fields fail explicitly. This is a
+documented subset, not full Spark Connect parity.
+
+## Catalog discovery
+
+Use the standard Spark catalog APIs; Spark calls schemas "databases":
+
+```python
+databases = spark.catalog.listDatabases()  # Optional pattern="sales*"
+for database in databases:
+    print(database.name, database.catalog, database.locationUri)
+    for table in spark.catalog.listTables(database.name):  # Optional pattern="orders*"
+        print(table.name, table.namespace, table.tableType, table.isTemporary)
+```
+
+- Discovery uses remote SQL `SHOW SCHEMAS`/`SHOW TABLES`, database descriptions,
+  and native table metadata through the existing Livy backend.
+  It is **not a direct OneLake Catalog REST request**:
+  the first call can start Spark and consume capacity. Results reflect the
+  namespaces visible to that Spark session and identity, not an inventory of
+  every workspace/lakehouse in the tenant.
+- Fabric can expose encoded physical metastore IDs through its native database
+  APIs. Listings instead return the **logical qualified namespace** supplied by
+  Spark SQL; table namespaces contain its parsed components. Descriptions,
+  locations, table types and temporary flags retain Spark metadata. Names are
+  never decoded from opaque IDs or inferred from storage-directory basenames.
+  Keeping qualification avoids collisions between equal schema names in different
+  lakehouses. The example displays the leaf schema name and full namespace separately.
+- Patterns use Spark SQL `SHOW ... LIKE` semantics, not JDBC `%` matching.
+  On the validated Fabric runtime they match qualified schema names:
+  use `pattern="*sf100"` to match a namespace ending in `sf100`; `"sf100"` alone
+  did not match. Identifiers are parsed and quoted; SQL variable-substitution
+  tokens and NUL pattern values are rejected.
+- `listTables()` without a database uses constructor `default_schema` when set,
+  otherwise the remote current database. A successful `setCurrentDatabase` or
+  SQL `USE` overrides that constructor default for subsequent operations.
+  Explicit database arguments take precedence. Neither listing operation
+  changes the current database.
+- Each call returns a complete bounded list or an explicit error, never a silently
+  truncated list. Existing `max_result_rows`, `max_result_bytes`, timeouts,
+  authentication, classic/HC routing, helper mode, and cleanup apply. Spark's
+  catalog API materializes its metadata list remotely; these are result transport
+  limits, not pagination or a remote peak-memory guarantee.
+- `currentDatabase()`, `currentCatalog()`, `tableExists(name, dbName=None)`, and
+  `setCurrentDatabase(name)` are also supported. Table existence is decided by
+  Spark, including qualified names and existing views, not guessed from listings.
+  Current-namespace inspection honors the effective database selection and
+  resolves physical IDs through SQL database metadata. Its logical qualified
+  value uses the same canonical spelling as `getDatabase(...).name` and
+  `listDatabases()` entries: components are quoted only when needed, with
+  embedded dots/backticks preserved. The returned name can be reused as an
+  identifier without losing namespace qualification.
+- Additional read-only metadata APIs return the standard PySpark records:
+
+  | API | Result |
+  | --- | --- |
+  | `listCatalogs(pattern=None)` | Catalog names and descriptions |
+  | `getDatabase(dbName)`, `databaseExists(dbName)` | One logical database record, or an existence Boolean |
+  | `getTable(tableName)` | Table/view metadata with logical namespace components |
+  | `listColumns(tableName, dbName=None)` | Column names, descriptions, types, nullable/partition/bucket/cluster flags |
+  | `listFunctions(dbName=None, pattern=None)` | Built-in, temporary, and persistent function metadata visible to Spark |
+  | `getFunction(functionName)`, `functionExists(functionName, dbName=None)` | One function record, or an existence Boolean |
+
+  Database lookups resolve SQL database descriptions, not storage paths.
+  Table and persistent-function lookups resolve physical namespaces through the
+  same descriptions; temporary/built-in namespaces retain Spark's metadata.
+  Database existence returns `False` only for recognized schema-not-found errors;
+  permission errors and other failures propagate. Function inspection does not
+  execute or register UDFs. Legacy `dbName` arguments remain accepted where exposed
+  by the pinned client, with its normal deprecation warnings.
+- SQL `USE [DATABASE|SCHEMA] name` and
+  `CREATE SCHEMA|DATABASE [IF NOT EXISTS] name` execute eagerly. Schema creation
+  requires permission and support from the selected Fabric catalog. Namespace
+  `LOCATION`, comments/properties, catalog switching, and other DDL are not
+  enabled by this subset.
+- Namespace selection takes effect only after confirmed success and is honored
+  by subsequent DataFrame, SQL, and catalog operations. An unconfirmed selection
+  makes the client unusable, just like other ambiguous remote operations; close
+  it rather than retrying. Warm reuse still preserves remote state and does not
+  promise a session reset.
+- Session-local temporary-view creation/replacement and drop are supported as
+  described under [Views and table lifecycle](#views-and-table-lifecycle). Global temporary views,
+  catalog switching and other catalog methods outside this subset remain unsupported.
+
+```python
+print(spark.catalog.currentCatalog(), spark.catalog.currentDatabase())
+print(spark.catalog.tableExists("lakehouse.schema.orders"))
+spark.catalog.setCurrentDatabase("lakehouse.schema")
+# Optional setup; requires schema-creation permissions:
+spark.sql("CREATE SCHEMA IF NOT EXISTS lakehouse.validation")
+spark.sql("USE lakehouse.validation")
+```
+
+After `az login` and target configuration, run the read-only discovery example:
+
+```powershell
+.\.venv\Scripts\python.exe examples\catalog_discovery.py
+```
+
+The example checks metadata and prints an aligned table of names, types,
+temporary flags, catalogs, and namespaces beneath each schema heading. Empty
+listings are valid; failures propagate and the context manager performs cleanup.
+It disables warm reuse. Available metadata depends on the selected Fabric
+catalog, runtime, and the caller's permissions.
+
+To use discovered schema/table names in a query, run
+[catalog_queries.py](../examples/catalog_queries.py):
+
+```powershell
+.\.venv\Scripts\python.exe examples\catalog_queries.py
+```
+
+It selects the first non-temporary table/view in the discovered schemas, quotes
+each logical namespace component and table name, then runs both
+`SELECT * FROM <qualified-name> LIMIT 5` and `spark.table(name).limit(5)`.
+The example prints actual table data (up to five rows per preview, with displayed
+values truncated to 40 characters). It performs no writes or namespace changes,
+skips empty schemas/temporary views, and closes its owned session. Catalog order
+and row order are not guaranteed; the previews need not contain identical rows.
+To narrow discovery in code, pass a pattern such as `"*sf100"` to
+`query_discovered_table(spark, pattern="*sf100")`.
+
+## SQL catalog discovery
+
+Clients can also use `spark.sql(...)` directly:
+
+```python
+spark.sql("SHOW SCHEMAS").show(truncate=False)
+spark.sql("SHOW DATABASES LIKE '*sf100'").show(truncate=False)
+spark.sql("SHOW NAMESPACES LIKE '*sf100'").show(truncate=False)
+spark.sql("SHOW TABLES").show(truncate=False)
+spark.sql("SHOW TABLES IN `workspace`.`lakehouse`.`sf100` LIKE '*'").show(truncate=False)
+rows = spark.sql("SHOW SCHEMAS").collect()
+# For an existing table, preserve Spark's column/type/comment metadata:
+spark.sql("DESCRIBE TABLE `workspace`.`lakehouse`.`sf100`.`orders`").show(truncate=False)
+```
+
+Supported read-only metadata commands include:
+
+| SQL command | Optional details |
+| --- | --- |
+| `SHOW CATALOGS`, `SHOW SCHEMAS`, `SHOW DATABASES`, `SHOW NAMESPACES` | `LIKE 'pattern'`; schema/database/namespace listings do not accept `IN`/`FROM` in this subset |
+| `DESCRIBE [TABLE] table`, `DESC [TABLE] table` | Basic table description, including qualified/quoted names; no modifiers or column/partition descriptions |
+| `SHOW TABLES`, `SHOW VIEWS` | `IN`/`FROM namespace`, `LIKE 'pattern'` |
+| `SHOW COLUMNS IN table` | `FROM` synonym and separate `IN`/`FROM namespace |
+| `SHOW CREATE TABLE table` | `AS SERDE`, when supported by the table/provider |
+| `SHOW TBLPROPERTIES table` | A single property key in parentheses |
+| `SHOW PARTITIONS table` | A partial or full `PARTITION (key=value, ...)` specification |
+| `SHOW [ALL\|SYSTEM\|USER] FUNCTIONS` | Optional `IN`/`FROM namespace`, optional `[LIKE] 'pattern'` or multipart function name |
+| `SHOW TABLE EXTENDED` | Optional namespace, required `LIKE 'pattern'`, optional partition specification |
+
+One optional trailing semicolon is accepted. Quote each namespace component
+separately when needed. SQL text and
+Spark's result column names/types are preserved; schema listings normally have
+`namespace`, and table listings have `namespace`, `tableName`, `isTemporary`.
+These are raw Spark SQL metadata results, not the enriched `spark.catalog` records.
+Basic DESCRIBE results retain Spark's native `col_name`, `data_type`, `comment`
+rows, including null comments, blank rows and partition-information sections.
+`EXTENDED`/`FORMATTED`, `AS JSON`, and descriptions of functions, databases,
+queries, individual columns or partitions remain unsupported.
+Without IN/FROM, table listing honors the effective default/current namespace.
+The commands do not select a new namespace or write data. Partition specifications
+accept named keys and scalar literals, not expressions, dynamic partitions or
+intervals. Property lookup accepts a quoted or dotted property key. Table/view
+and catalog/schema patterns require `LIKE`; function patterns also allow Spark's
+form without `LIKE`.
+
+Like SELECT, these reads execute on an action or analysis request. `.show()` is
+a bounded preview; `.collect()`, `.toArrow()`, and `.toPandas()` return complete
+results within configured row/byte limits or raise an error. Existing DataFrame
+projections/filters/limits can be applied to the result. Patterns use Spark's
+matching semantics, including qualified schema names. Other SHOW commands,
+parameterized SQL, multiple statements, NUL and `${...}` substitution in metadata
+remain rejected locally. Unsupported/malformed metadata receives a metadata-specific
+error, not an error listing SQL write statements.
+
+Run the metadata-only [SQL catalog example](../examples/catalog_sql.py):
+
+```powershell
+.\.venv\Scripts\python.exe examples\catalog_sql.py
+```
+
+Set its `namespace` argument to your logical SQL namespace to also demonstrate
+IN/FROM. The example displays at most 100 metadata rows per command, collects the
+complete bounded schema listing, and closes its owned session.
+
+For a paired SQL/PySpark demonstration, run
+[catalog_metadata.py](../examples/catalog_metadata.py):
+
+```powershell
+.\.venv\Scripts\python.exe examples\catalog_metadata.py
+```
+
+It lists catalogs, schemas and `abs` function metadata, then inspects the first
+managed/external table discovered. It displays column flags and runs SHOW VIEWS,
+COLUMNS, CREATE TABLE, TBLPROPERTIES and TABLE EXTENDED. SHOW PARTITIONS runs only
+when column metadata reports partition columns. Set `pattern="*sf100"` in the
+example to narrow schema discovery. There are no business-row queries or writes,
+no namespace selection, and no CLI arguments; the owned session is closed.
+Empty listings are valid. Provider/runtime restrictions (including partition
+metadata and SerDe support), permissions and result-limit failures remain explicit
+errors, not skipped successes. See [current validation](development.md#current-validation) for
+scoped live evidence; it does not certify every metadata form on every provider.
+
+## DataFrame API equivalent
+
+Use `pyspark.sql.connect.functions` and `pyspark.sql.connect.window.Window`.
+Plans compile into ordinary remote PySpark, not a replacement Python DataFrame
+API or a remote Spark Connect server.
+
+| Area | Supported subset |
+| --- | --- |
+| Inputs/basic transforms | Named tables, validated SELECT input, `range`, `select`/`selectExpr`, column add/rename/drop, casts, filters, limits, global sorting |
+| Joins | Inner, left/right/full outer, semi, anti, cross; key names/lists or supported Column conditions; explicit broadcast hints |
+| Sets/nulls | Union/union-by-name including missing columns; intersection/difference with all/distinct semantics; deduplication; null fill/drop/replace |
+| Aggregation | Global/grouped aggregation, `rollup`, `cube`, pivot with explicit values |
+| Windows | Partition/order, validated integer row/range frames, ranking, lag/lead, supported aggregate functions |
+| Expressions | Validated arithmetic/comparison/boolean/null expressions, `when`/`otherwise`, casts, field/index access, allowlisted numeric/string/date/collection functions |
+| Analysis | `schema`, `columns`, `dtypes`, `printSchema`, `explain`, `isLocal`, `isStreaming`, `inputFiles`, remote version, and DDL schema parsing |
+| Results | `show`, `collect`, `count`, `head`, `first`, `take`, `toArrow`, `toPandas`, `toLocalIterator`, within the limits below |
+
+Not all options are supported: lateral/as-of joins, implicit pivot discovery,
+grouping sets, `tail`, partition-local sorting, overlapping renames, and
+non-default cast modes remain rejected. Functions use a name/arity allowlist.
+Use distinct aliases in joins; after shape-changing operations, bind columns to
+the new output, not an earlier frame. Unsupported/stale bindings fail explicitly;
+schema-dependent ambiguities may be rejected by Spark's analyzer.
+
+SQL accepts one validated, non-parameterized SELECT, supported metadata SHOW,
+or a supported write/setup/lifecycle command.
+SELECT/SHOW execution is lazy; schema/analysis and creation-time configuration requests
+can contact Fabric before a display action. Unsupported syntax is rejected rather
+than rewritten. This validator is **not an authorization sandbox**.
+
+`show()` uses Spark's remote formatter and returns a framed display string.
+Typed actions instead return bounded Arrow batches with the original Spark schema,
+preserving supported nested, decimal, binary, temporal, nullability, and metadata
+details. Each bounded typed Arrow response is normalized to one record batch
+for client 4.1.1's row-count contract, preserving schema, rows, and byte bounds.
+This is not incremental retrieval or a relaxation of result limits.
+They do not parse printed tables. Schema/explain requests use analysis,
+not table collection. Selected creation/timezone/display/Arrow/pandas settings
+can be read. The small session-scoped SQL configuration allowlist below also
+supports mutation; arbitrary runtime or cluster settings remain blocked.
+
+Client 4.1.1 result configuration includes a read-only `binaryAsBytes` request,
+forwarded to the remote runtime so native binary-result behavior is preserved.
+Three local-relation chunking settings are also admitted as read-only
+compatibility requests; they do not expand the supported data-transfer paths.
+The local bridge advertises immutable plan-compression settings: threshold
+`-1` and algorithm `NONE`. Plans remain uncompressed and subject to the existing
+validation and size bounds. These compatibility reads are separate from the
+five mutable session SQL settings.
+
+## Analytics, session settings and views
+
+### Analytics expressions, generators and broadcast
+
+Supported expressions include `rand` (optional seed), `sequence`
+(optional step), `create_map`/SQL `map` (key/value pairs), `element_at`, and `sha2`.
+Their supported SQL-expression forms include date sequences with literal
+interval steps. Function arity, expression-depth and plan-size limits apply.
+This built-in expression profile does not enable Python by
+itself; serialized UDFs require the separate explicit session opt-in below.
+
+Direct `explode`/`explode_outer` support two output aliases for map results;
+`posexplode`/`posexplode_outer` support two or three for array/map results.
+Spark checks that aliases match the actual input type. Multi-output aliases
+remain restricted to supported direct generators, not arbitrary expressions
+or `withColumn`/`withColumns`.
+
+`F.broadcast(df)` and parameterless `df.hint("broadcast")` are supported
+(hint spelling is case-insensitive). Other hints and hint parameters remain
+unsupported; the broadcast hint does not bypass runtime memory constraints.
+
+### Session-scoped SQL settings
+
+The standard `spark.conf.get`, `set`, `unset` and `isModifiable` APIs support:
+
+| Key | Accepted values for set |
+| --- | --- |
+| `spark.sql.shuffle.partitions` | Positive 32-bit integer |
+| `spark.sql.adaptive.enabled` | Boolean |
+| `spark.sql.autoBroadcastJoinThreshold` | Integer bytes, from `-1` (disabled) through the signed 64-bit maximum |
+| `spark.sql.session.timeZone` | Non-empty timezone string; Spark validates the zone |
+| `spark.sql.ansi.enabled` | Boolean |
+
+```python
+spark.conf.set("spark.sql.shuffle.partitions", 4)
+print(spark.conf.get("spark.sql.shuffle.partitions"))
+print(spark.conf.isModifiable("spark.sql.shuffle.partitions"))
+spark.conf.unset("spark.sql.shuffle.partitions")
+```
+
+These settings belong to the owned Spark session/REPL, not the cluster or process.
+They persist until changed/unset or the session ends; warm reuse may retain them.
+They are not automatically restored after every action. Unknown keys, duplicate
+batch keys, silent updates and invalid locally-checkable values are rejected.
+Remote modifiability is checked before applying a batch, but updates are not
+transactional. A failed or unconfirmed update blocks further use of that client,
+just like other mutations; close it instead of replaying or attempting a reset.
+Changing arbitrary Hadoop, credential, extension or result-transport settings,
+and general SQL `SET` commands, are not enabled.
+
+### Views and table lifecycle
+
+```python
+spark.range(3).createTempView("sample_view")
+spark.sql("SELECT * FROM sample_view").show()
+spark.range(2).createOrReplaceTempView("sample_view")
+assert spark.catalog.dropTempView("sample_view")
+```
+
+Temporary views are local to the owned session/REPL. `createTempView` does not
+replace an existing view; `createOrReplaceTempView` explicitly opts into replacement.
+`dropTempView` returns whether the view existed. Global temporary-view APIs are
+not supported. Warm reuse can retain session views, so use unique names or
+explicit cleanup.
+
+The persistent SQL lifecycle subset includes:
+
+- `CREATE [OR REPLACE] VIEW ... AS SELECT ...` and `CREATE [OR REPLACE] TEMPORARY VIEW`.
+  Optional column aliases are supported; `IF NOT EXISTS` is limited to persistent
+  views without `OR REPLACE`.
+- `DROP VIEW|TABLE [IF EXISTS] name`.
+- `ALTER TABLE name RENAME TO new_name`.
+- `ALTER TABLE name RENAME COLUMN old_name TO new_name` for top-level columns.
+- `ALTER TABLE name DROP COLUMN|COLUMNS col1[, col2 ...]`, with optional parentheses.
+  Lists are limited to 100 distinct top-level names; quoted names are supported.
+- `ALTER TABLE name ADD COLUMNS (...)`, with unpositioned primitive, decimal,
+  array, map or struct fields and optional column comments.
+- `ALTER TABLE name SET TBLPROPERTIES (...)` and
+  `UNSET TBLPROPERTIES [IF EXISTS] (...)`. Properties that override providers,
+  locations, paths, ownership, connections, SQL configuration or options are rejected.
+- `TRUNCATE TABLE name`.
+
+These operations execute eagerly, once per retained operation, and return
+materialized results rather than side-effecting SQL plans. They honor the effective
+namespace, existing authentication, bounds and classic/HC/helper lifecycle.
+They require runtime/provider support and permissions. Global
+views, partition-specific lifecycle operations, PURGE/CASCADE, external locations
+and automatic repair/retry are not enabled. Use `TEMPORARY`, not the `TEMP` shorthand.
+Spark column rename/drop requires a capable v2 provider.
+For Delta, metadata-only rename/drop requires column mapping and compatible
+protocol/runtime support; the adapter does **not** upgrade existing tables or
+enable mapping automatically. Dropping column metadata does not erase its
+underlying file data. See [Delta's column mapping requirements](https://docs.delta.io/delta-column-mapping/).
+CREATE/REPLACE TABLE and data writes are described under [Batch writes](#batch-writes).
+Python execution has a separate [opt-in contract](advanced-usage.md#opt-in-python-and-pandas-execution).
+
+### Analytics and lifecycle example
+
+```powershell
+.\.venv\Scripts\python.exe examples\milestone2_3_analytics.py
+```
+
+The default run checks sequence/map/hash answers and a seeded random range,
+generator aliases and a broadcast join, temporarily changes shuffle partitions,
+and verifies creation,
+querying, replacement and deletion of one uniquely named session view.
+It restores the previous shuffle setting after success; on failure, execution
+stops and the context closes the owned session rather than retrying restoration.
+Warm reuse is disabled.
+
+Persistent writes are off by default. To exercise them, explicitly call
+`run_persistent_lifecycle(spark, "lakehouse.validation", allow_writes=True)` in a
+dedicated existing namespace. The example prints unique object names, refuses
+existing destinations, verifies data/schema changes and cleans up after success.
+To additionally validate column rename/drop, explicitly pass `column_mapping=True`.
+Only the new UUID-named Delta table is created with name mapping and minimum
+reader/writer protocol versions 2/5; existing tables are never upgraded.
+This requires a compatible Fabric runtime and destination permissions.
+On a failure it stops without retrying mutations or dropping objects with an
+uncertain outcome; use the printed names for manual inspection/cleanup.
+For workload-specific result comparisons, see
+[Reader and benchmark validation](advanced-usage.md#reader-and-benchmark-validation).
+
+## Small local DataFrames
+
+`createDataFrame` keeps OSS inference/conversion for Python iterables, pandas,
+NumPy, and PyArrow inputs. Explicit schemas, DDL schema strings, and empty inputs
+with an explicit schema work within the Arrow-compatible type subset:
+
+```python
+# Inside your session context.
+rows = spark.createDataFrame(
+    [(1, "Books"), (2, "Electronics")],
+    "id BIGINT, category STRING",
+)
+rows.show()
+```
+
+Defaults are **10,000 rows / 1 MiB serialized Arrow IPC**. Configure
+`max_local_rows` and `max_local_bytes` to change them. Excess input raises
+`UnsupportedOperationError`; it is never silently truncated or staged. Incoming
+relations and aggregate payloads in composed plans are also checked. Top-level
+duplicate names are preserved; nested duplicate struct fields, UDTs, executable
+serializers, and cached-artifact uploads are rejected.
+
+Data is embedded in the workload and reconstructed in Fabric without permanent
+staging. Repeated actions may resend it. Configuration/DDL requests and local
+conversion may happen before byte validation: these are transport limits, not a
+network-free constructor or peak-memory guarantee. For large inputs, ingest into
+OneLake and read remotely. Enabled plan/code logs include local-data payloads.
+
+## Batch writes
+
+Writes execute remotely without collecting their input to the client. Use
+dedicated destinations while validating permissions and semantics.
+
+| API | Supported translation |
+| --- | --- |
+| `df.write` modes | `append`, `overwrite`, `error` (error-if-exists, default), `ignore` |
+| V1 destinations | `save`, `saveAsTable`, `insertInto`; Delta, Parquet, ORC, CSV, JSON, text, XML |
+| Writer configuration | Supported options, partitioning, bucketing/sorting, clustering |
+| `df.writeTo` | `create`, `replace`, `createOrReplace`, `append`, `overwrite(condition)`, `overwritePartitions`; supported provider/properties/layout settings |
+| `df.mergeInto` | Matched update/delete, unmatched insert, unmatched-by-source update/delete, schema-evolution requests |
+| SQL | Non-parameterized INSERT/INSERT OVERWRITE, CREATE/REPLACE TABLE including CTAS, UPDATE, DELETE, MERGE |
+
+```python
+# Inside your session context; this modifies the destination.
+rows.write.format("delta").mode("append").saveAsTable("dbo.customer_categories")
+```
+
+- `insertInto` matches columns by position. Append is not an upsert. Use
+  `mode("error")` for error-if-exists behavior.
+- Paths refer to remote storage. Provider/runtime/catalog restrictions apply to
+  formats, layout, V2 operations, merge, and schema evolution; no fallback changes
+  the requested semantics. XML needs `.option("rowTag", "ROW")` on the tested
+  runtime; use the same value when reading.
+- SQL writes execute eagerly at `spark.sql(...)` and return materialized results,
+  so later `collect`/`show` calls do not repeat the command.
+- Explicit `USING delta` table definitions support generated columns with
+  validated deterministic scalar expressions, including derived partition keys:
+
+  ```python
+  spark.sql("""
+      CREATE TABLE dbo.events (
+          id INT, dt DATE, m INT GENERATED ALWAYS AS (MONTH(dt))
+      ) USING delta PARTITIONED BY (m)
+  """)
+  ```
+
+  The original SQL is executed natively; Delta validates column references,
+  types and generated-value constraints. The subset includes unqualified
+  columns, literals, arithmetic, scalar casts, `to_date/year/month/day`,
+  `upper/lower/length/substring/concat/coalesce`, and `abs/round`.
+  Typed CREATE/REPLACE definitions can include `NOT NULL` and `COMMENT`;
+  generated columns in CTAS, arbitrary functions and identity columns are not enabled.
+- Duplicate requests with the same retained operation ID replay responses, not
+  writes. **An unknown outcome is never blindly retried.** Timeouts, disconnects,
+  and closing do not guarantee rollback; reconcile the destination before retrying.
+  There is no exactly-once guarantee across process restarts.

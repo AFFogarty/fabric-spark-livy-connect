@@ -1,0 +1,19 @@
+{
+  "name": "fabric-spark-livy-connect-presentation",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PowerPoint and offline browser presentation for Fabric Spark Livy Connect",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "jszip": "3.10.1",
+    "pptxgenjs": "4.0.1"
+  },
+  "overrides": {
+    "pptxgenjs": {
+      "image-size": "2.0.3"
+    }
+  }
+}

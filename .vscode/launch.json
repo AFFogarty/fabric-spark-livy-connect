@@ -1,0 +1,18 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Fabric: batch analytics (debugger-safe)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}\\examples\\batch_analytics.py",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "subProcess": false,
+            "env": {
+                "FABRIC_DEBUGGER_SAFE_MODE": "true"
+            }
+        }
+    ]
+}

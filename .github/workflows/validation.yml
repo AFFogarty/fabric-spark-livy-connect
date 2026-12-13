@@ -1,0 +1,331 @@
+name: SDK and custom release validation
+
+on:
+  workflow_call:
+    inputs:
+      source-ref:
+        description: Exact source commit; defaults to the triggering CI commit.
+        type: string
+        default: ""
+      expected-version:
+        description: Release version without the v prefix; empty for ordinary CI.
+        type: string
+        default: ""
+    outputs:
+      artifact-id:
+        value: ${{ jobs.build.outputs.artifact-id }}
+      manifest-sha256:
+        value: ${{ jobs.build.outputs.manifest-sha256 }}
+      version:
+        value: ${{ jobs.build.outputs.version }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  FABRIC_CONNECT_LIVE_TESTS: "0"
+  FABRIC_CONNECT_LIVE_HC_TESTS: "0"
+  FABRIC_CONNECT_LIVE_WRITE_TESTS: "0"
+  FABRIC_CONNECT_LIVE_ADVANCED_TESTS: "0"
+  FABRIC_CONNECT_LIVE_ADVANCED_HC_TESTS: "0"
+  PYTHONPATH: ""
+  PYTHONNOUSERSITE: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      manifest-sha256: ${{ steps.hash.outputs.manifest-sha256 }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - name: Install build tools
+        run: python -m pip install "build>=1.2,<2" "twine>=7,<8"
+      - name: Read connector version
+        id: version
+        run: |
+          python -c "import tomllib; print('version=' + tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])" >> "$GITHUB_OUTPUT"
+      - name: Build sdist, then wheel from that sdist
+        # With no --wheel/--sdist selector, build deliberately builds the wheel
+        # from its freshly generated sdist, not directly from this checkout.
+        run: |
+          mkdir ci-dist
+          python -m build --outdir ci-dist
+      - name: Stage the exact source-qualified SDK with its license
+        run: python tools/release_artifacts.py stage-sdk dist ci-dist
+      - name: Require the committed handoff to match the canonical build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python tools/release_artifacts.py verify-handoff ci-dist dist --version "$VERSION"
+      - name: Validate metadata and release version
+        env:
+          EXPECTED_VERSION: ${{ inputs.expected-version }}
+        run: |
+          python -m twine check --strict ci-dist/*
+          shopt -s nullglob
+          wheels=(ci-dist/fabric_spark_livy_connect-*.whl)
+          sdists=(ci-dist/*.tar.gz)
+          test "${#wheels[@]}" -eq 1
+          test "${#sdists[@]}" -eq 1
+          if [[ -n "$EXPECTED_VERSION" ]]; then
+            test "${wheels[0]}" = "ci-dist/fabric_spark_livy_connect-${EXPECTED_VERSION}-py3-none-any.whl"
+            test "${sdists[0]}" = "ci-dist/fabric_spark_livy_connect-${EXPECTED_VERSION}.tar.gz"
+          fi
+      - name: Hash the exact validated distributions
+        id: hash
+        working-directory: ci-dist
+        run: |
+          sha256sum -- *.whl *.tar.gz > SHA256SUMS
+          echo "manifest-sha256=$(sha256sum SHA256SUMS | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify the complete immutable bundle
+        env:
+          MANIFEST_SHA256: ${{ steps.hash.outputs.manifest-sha256 }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python tools/release_artifacts.py verify-bundle ci-dist --manifest-sha256 "$MANIFEST_SHA256" --version "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: distributions
+          path: ci-dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  offline:
+    name: SDK installed wheel (${{ matrix.os }}, Python ${{ matrix.python }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      FABRIC_CONNECT_REQUIRE_SDK_TESTS: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12", "3.13"]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ci-dist
+          merge-multiple: true
+      - name: Verify distributions and install the wheel, never an editable checkout
+        env:
+          MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          python tools/release_artifacts.py verify-bundle ci-dist --manifest-sha256 $env:MANIFEST_SHA256 --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install ci-dist/microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wheels = @(Get-ChildItem ci-dist -Filter fabric_spark_livy_connect-*.whl)
+          if ($wheels.Count -ne 1) { throw "Expected exactly one wheel" }
+          python -m pip install "$($wheels[0].FullName)[dev,sdk]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip check
+      - name: Prove isolated imports resolve to the installed artifact
+        # -I removes the checkout and PYTHONPATH from this import check.
+        run: >-
+          python -I -c "import pathlib, sysconfig;
+          import fabric.spark.livy.connect as package; import microsoft.fabric.livy;
+          location = pathlib.Path(package.__file__).resolve();
+          assert location.is_relative_to(pathlib.Path(sysconfig.get_path('purelib')).resolve()), location;
+          print(location)"
+      - name: Prove checkout-to-wheel reproducibility on this OS and Python
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          python -m build --outdir checkout-dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/release_artifacts.py stage-sdk dist checkout-dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/release_artifacts.py verify-handoff checkout-dist dist --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Runtime and packaging regressions (no live modules)
+        run: >-
+          python -m pytest tests -q --junitxml=offline-results.xml
+          --ignore=tests/test_readme_contract.py
+          --ignore=tests/test_live_batch_analytics.py
+          --ignore=tests/test_live_hc.py
+          --ignore=tests/test_live_writes.py
+          --ignore=tests/test_live_advanced.py
+      - name: Documentation contracts
+        run: python -m pytest tests/test_readme_contract.py -q
+      - name: Retain installed-SDK test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-results-${{ matrix.os }}-${{ matrix.python }}
+          path: offline-results.xml
+
+  custom:
+    name: Custom-only compatibility (${{ matrix.os }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ci-dist
+          merge-multiple: true
+      - name: Verify bundle and install connector without SDK
+        env:
+          MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          python tools/release_artifacts.py verify-bundle ci-dist --manifest-sha256 $env:MANIFEST_SHA256 --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wheel = Get-Item "ci-dist/fabric_spark_livy_connect-$env:VERSION-py3-none-any.whl"
+          python -m pip install "$($wheel.FullName)[dev]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I -c "from importlib.metadata import distributions; assert 'microsoft-fabric-livy' not in {d.metadata['Name'] for d in distributions()}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise custom transport, worker, reuse and missing-SDK contracts
+        run: python -m pytest tests/test_livy.py tests/test_process_bridge.py tests/test_session.py tests/test_session_reuse.py tests/test_sdk_service.py -q
+
+  static:
+    name: Ruff and mypy (Python 3.13)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ci-dist
+          merge-multiple: true
+      - name: Verify and install the validated wheel with development tools
+        env:
+          MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          python tools/release_artifacts.py verify-bundle ci-dist --manifest-sha256 "$MANIFEST_SHA256" --version "$VERSION"
+          python -m pip install ci-dist/microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
+          wheels=(ci-dist/fabric_spark_livy_connect-*.whl)
+          test "${#wheels[@]}" -eq 1
+          python -m pip install "${wheels[0]}[dev,sdk]"
+      - run: python -m ruff check src tests examples tools
+      - run: >-
+          python -m mypy src/fabric/spark/livy/connect tools/log_dashboard.py
+          examples/high_concurrency_extended.py examples/catalog_discovery.py
+          examples/milestone1_analytics.py examples/milestone2_3_analytics.py
+          examples/stateless_ml.py
+
+  audit:
+    name: Runtime dependency advisory audit (Python 3.13, Linux)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ci-dist
+          merge-multiple: true
+      - name: Verify artifacts and resolve only installed runtime dependencies
+        env:
+          MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          python tools/release_artifacts.py verify-bundle ci-dist --manifest-sha256 "$MANIFEST_SHA256" --version "$VERSION"
+          wheels=(ci-dist/fabric_spark_livy_connect-*.whl)
+          test "${#wheels[@]}" -eq 1
+          python -m venv --without-pip audit-env
+          python -m pip --python audit-env/bin/python install ci-dist/microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl "${wheels[0]}"
+          python -m pip --python audit-env/bin/python check
+          python -m pip --python audit-env/bin/python list --format=freeze > installed-runtime.txt
+          # Preserve installed metadata, including declared license fields and
+          # classifiers, for owner review; this is not legal certification.
+          python -m pip --python audit-env/bin/python inspect --local > runtime-inventory.json
+          # Audit every resolved dependency, not this project's unpublished
+          # distribution or the auditor's own development dependencies.
+          grep -viE '^(fabric[-_]spark[-_]livy[-_]connect|microsoft[-_]fabric[-_]livy)==' installed-runtime.txt > runtime-requirements.txt
+          test -s runtime-requirements.txt
+          grep -qi '^httpx==' runtime-requirements.txt
+          grep -qi '^httpcore==' runtime-requirements.txt
+      - name: Audit resolved runtime versions; fail on findings or unassessable dependencies
+        run: |
+          python -m pip install "pip-audit>=2.9,<3"
+          python -m pip_audit --requirement runtime-requirements.txt --no-deps --disable-pip --strict --format json --output runtime-audit.json
+      - name: Hash available audit evidence and the distribution manifest
+        if: always()
+        run: |
+          files=()
+          for candidate in runtime-requirements.txt runtime-inventory.json runtime-audit.json ci-dist/SHA256SUMS; do
+            if [[ -f "$candidate" ]]; then
+              files+=("$candidate")
+            fi
+          done
+          if [[ "${#files[@]}" -gt 0 ]]; then
+            sha256sum -- "${files[@]}" > runtime-audit-SHA256SUMS
+          fi
+      - name: Retain dependency inventory and audit result even on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-dependency-audit
+          path: |
+            runtime-requirements.txt
+            runtime-inventory.json
+            runtime-audit.json
+            runtime-audit-SHA256SUMS
+            ci-dist/SHA256SUMS
+          if-no-files-found: warn
+          retention-days: 14

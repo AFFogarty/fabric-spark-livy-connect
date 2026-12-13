@@ -1,0 +1,3 @@
+[submodule "oss/apache-spark"]
+	path = oss/apache-spark
+	url = https://github.com/apache/spark.git

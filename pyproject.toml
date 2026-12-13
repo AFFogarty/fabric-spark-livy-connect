@@ -1,0 +1,91 @@
+[build-system]
+requires = ["hatchling==1.33.0", "hatch-fancy-pypi-readme==25.1.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fabric-spark-livy-connect"
+version = "1.0.0"
+description = "A client-side Spark Connect batch analytics and writes adapter for Microsoft Fabric Livy"
+dynamic = ["readme"]
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Arshad Ali"}]
+keywords = ["fabric", "spark", "livy", "spark-connect", "analytics"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+]
+dependencies = [
+    "pyspark-client==4.1.1",
+    "azure-identity>=1.25,<2",
+    "requests>=2.32.4,<3",
+    "urllib3>=2.8,<3",
+    "PyJWT>=2.15,<3",
+    "sqlglot>=27,<28",
+    "python-dotenv>=1.1,<2",
+]
+
+[project.urls]
+Documentation = "https://github.com/arshadali-dev/fabric-spark-livy-connect#readme"
+Repository = "https://github.com/arshadali-dev/fabric-spark-livy-connect"
+Issues = "https://github.com/arshadali-dev/fabric-spark-livy-connect/issues"
+Changelog = "https://github.com/arshadali-dev/fabric-spark-livy-connect/releases"
+Security = "https://github.com/arshadali-dev/fabric-spark-livy-connect/security/policy"
+
+[project.optional-dependencies]
+sdk = ["microsoft-fabric-livy==0.1.0.dev2"]
+dev = [
+    "build>=1.2,<2",
+    "pytest>=8.3,<10",
+    "ruff>=0.12,<1",
+    "mypy>=1.15,<2",
+    "types-requests>=2.32",
+    "twine>=7,<8",
+    "pip-audit>=2.9,<3",
+]
+
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+fragments = [{path = "README.md"}]
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '(\[[^\]\n]+\]\()(?!(?:[A-Za-z][A-Za-z0-9+.-]*:|#|/))([^)\s]+)(\))'
+replacement = '\1https://github.com/arshadali-dev/fabric-spark-livy-connect/blob/v$HFPR_VERSION/\2\3'
+
+[tool.hatch.build]
+exclude = ["**/feature_parity_matrix.md"]
+
+[tool.hatch.build.targets.wheel]
+core-metadata-version = "2.4"
+packages = ["src/fabric"]
+
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
+only-include = ["src", "tests", "examples", "tools", "docs", ".vscode/launch.json", ".vscode/tasks.json", "README.md", "LICENSE", "SECURITY.md", "SUPPORT.md", "CONTRIBUTING.md", "RELEASE.md", "pyproject.toml", ".env.example"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.mypy]
+python_version = "3.13"
+files = ["src/fabric/spark/livy/connect"]
+mypy_path = "src"
+namespace_packages = true
+explicit_package_bases = true
+check_untyped_defs = true
+disallow_untyped_defs = true
+ignore_missing_imports = true

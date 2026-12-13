@@ -1,0 +1,132 @@
+# Contributor and validation guide
+
+[Back to the quick start](../README.md)
+
+## Development and validation
+
+These contributor commands install development tools, run offline tests and
+static checks, and build the package. Install the approved SDK wheel first so
+the real-SDK contract tests run rather than skip. Development tools are not
+needed to run the examples.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,sdk]"
+$env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
+.\.venv\Scripts\python.exe -m pytest tests -q --ignore=tests\test_live_batch_analytics.py --ignore=tests\test_live_hc.py --ignore=tests\test_live_writes.py --ignore=tests\test_live_advanced.py
+.\.venv\Scripts\python.exe -m ruff check src tests examples tools
+.\.venv\Scripts\python.exe -m mypy src\fabric\spark\livy\connect tools\log_dashboard.py examples\high_concurrency_extended.py examples\catalog_discovery.py examples\milestone1_analytics.py examples\milestone2_3_analytics.py examples\stateless_ml.py
+.\.venv\Scripts\python.exe -m build
+```
+
+### Current validation
+
+**Latest recorded qualification, December 12, 2026:** the complete offline suite
+passed **3,868 tests** with SDK-required collection on Windows/Python **3.13.17**.
+All four live modules were excluded, not counted as skipped. Ruff passed and
+mypy found no issues in the **23 source modules**. Eleven upstream pandas
+deprecation warnings remain; these are not connector test failures.
+
+The separately authorized **December 11** repeat ran all four live modules
+against **each** backend: SDK **43 passed / one expected skip**, custom
+**43 passed / one expected skip**; **86 passed, two expected skips, zero failures
+or errors** overall. The skipped case requires an incompatible Python target;
+ordinary compatible Python workloads executed.
+
+| Validation surface | Recorded result |
+| --- | --- |
+| Windows/Python 3.13.17, `pyspark-client==4.1.1` | 3,868 offline tests passed with the SDK installed and required; Ruff and mypy passed |
+| SDK and explicit custom live suites | Per backend: analytics 5, HC 6, advanced 24, disposable writes 8 passed; owned-resource cleanup completed |
+| Examples and expanded modes | 46 example/check/cleanup stages passed, including all 14 Python entry points and the SQL example; helper, HC survivor, reader, write, token, reuse and optional lifecycle modes covered |
+| Shared diagnostic logging | 794 JSONL records parsed with zero malformed lines in the repeat; 15 exact example-owned HC allocations independently confirmed released |
+| Default selection, parameter omitted | Live normal and debugger-safe sessions both executed generated-data checks and closed successfully |
+| Two-wheel handoff | SDK-first clean installation and `pip check` passed; current connector rebuilds reproduce the committed wheel bytes and both checksum entries |
+| Hosted SDK Windows/Linux, Python 3.11-3.13 | Shared mandatory workflow configured; passing results for the release revision have not been verified here |
+
+The HC example accepts only its deliberate missing-column error, including
+controlled Spark Connect wrappers. Cross-process diagnostic writers use a
+bounded sidecar lock, retaining Windows reader access; logging failures are
+explicit. The repeat exercised both fixes without malformed diagnostic output.
+See [session modes](sessions.md#run-the-extended-hc-example) and
+[logging](troubleshooting.md#optional-adapter-logging).
+
+SDK mode remains the default; custom mode is an explicit new-session fallback,
+not replay or failover. Private `main` incorporated the migration on December 12.
+A separate one-root-commit candidate was prepared locally; no public publication
+is implied. Later source/documentation edits require a fresh reviewed snapshot.
+
+#### Earlier SDK snapshots
+
+The **December 7** SDK-default run passed **3,788 offline tests with 44 live skips**;
+its separate F8 SDK live run passed **43 with one expected skip**. These historical
+counts are superseded by the recorded December 11/12 qualification above, not
+added to it.
+
+**Release gate update, December 10, 2026:** ordinary CI and publication now share
+mandatory installed-SDK wheel validation on Windows/Linux and Python 3.11-3.13.
+They use the hash-qualified SDK wheel, not a private SDK clone or token. Separate
+custom-only jobs verify the SDK remains optional for explicit custom mode. The
+runtime audit includes SDK dependencies such as HTTPX/HTTPcore. Hosted execution
+must be verified for the exact release revision; configuration alone is not a
+passing result.
+
+These are recorded qualification snapshots, not fresh test runs performed by
+reading or rebuilding documentation. Focused documentation, packaging, and
+installed-wheel checks overlap the full suite and are not added to its total.
+Earlier custom-backend results, including Windows Python 3.11/3.12 wheel tests,
+remain historical evidence; they do not certify those runtimes with the SDK.
+The repeat covered Azure CLI and supplied-token paths. Interactive browser and
+client-secret/certificate registrations still require separate qualification.
+Full trusted-answer TPC-H/coffee/CTAS acceptance, sustained load/cost testing, and
+other identity/provider combinations remain outside this recorded acceptance.
+
+Live tests check selected operations on an authorized target; passing them does
+not certify arbitrary UDFs or all provider/runtime combinations.
+
+Python 3.11 remains the declared minimum for non-UDF use, but this SDK-specific
+qualification ran locally on Python 3.13. Other operating systems, authentication
+flows, provider options, and performance/cost profiles require validation for your
+deployment. The connector remains in preview and does not provide full Spark
+Connect parity. Check the [supported scope](api-guide.md#supported-scope),
+[limits](installation.md#limits-and-safety), and [Python prerequisites](advanced-usage.md#opt-in-python-and-pandas-execution)
+before adopting it for a workload.
+
+#### What real-gRPC bridge validation means
+
+Offline integration tests exercise the real local gRPC bridge with a simulated
+Fabric backend. They verify protocol handling, result limits, error reporting,
+and response replay without creating Fabric sessions. They do not establish
+Fabric availability, authentication, compute packing, or throughput.
+
+### Running live validation
+
+Live tests require a repository checkout, development dependencies, an authorized
+Azure CLI login, and target settings in the environment or root `.env`.
+**They consume Fabric capacity.** Write tests create disposable tables, views,
+and files. Advanced tests also write a durable checkpoint beneath a UUID-named
+directory in the lakehouse's `Files` area. Use a dedicated test target with
+appropriate permissions, not a production workload.
+
+The fixtures default to SDK mode, matching the public constructor. To select a
+backend explicitly, set `FABRIC_CONNECT_LIVE_LIVY_CLIENT` to `sdk` or `custom`;
+this selector is for tests, not production configuration. Production code uses
+the `livy_client` constructor argument.
+
+To opt into the full suite, run the following in a separate PowerShell session:
+
+```powershell
+$env:FABRIC_CONNECT_LIVE_TESTS = "1"
+$env:FABRIC_CONNECT_LIVE_HC_TESTS = "1"
+$env:FABRIC_CONNECT_LIVE_WRITE_TESTS = "1"
+$env:FABRIC_CONNECT_LIVE_ADVANCED_TESTS = "1"
+$env:FABRIC_CONNECT_LIVE_ADVANCED_HC_TESTS = "1"
+$env:FABRIC_CONNECT_LIVE_LIVY_CLIENT = "sdk"
+.\.venv\Scripts\python.exe -m pytest tests\test_live_batch_analytics.py tests\test_live_hc.py tests\test_live_writes.py tests\test_live_advanced.py -q -x
+```
+
+Fixtures attempt to remove their exact generated resources and surface cleanup
+failures. If a run is interrupted or teardown fails, inspect the reported owned
+resources in Fabric; never delete shared compute or unrelated storage.
+Python cases skip when their runtime prerequisites are unmet. The incompatible-
+runtime rejection test skips on a compatible target. A skip is not a passing
+check of that case.

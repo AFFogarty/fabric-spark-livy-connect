@@ -1,0 +1,164 @@
+# Cleanup, troubleshooting and diagnostics
+
+[Back to the quick start](../README.md)
+
+## Session cleanup and troubleshooting
+
+| Mode | Remote close policy |
+| --- | --- |
+| Classic, default `livy_session_reuse=False` | Delete the session created or owned by this client |
+| Classic, explicit `livy_session_reuse=True` | Publish a reusable ID only after successful, healthy Livy work; otherwise delete the owned session |
+| `high_concurrency=True` | Attempt cancellation of known unfinished work, then release only this client's HC allocation; never delete shared compute |
+
+Transient owned-session/allocation DELETE failures retry within a
+`request_timeout` cleanup budget (30 seconds by default). Authentication,
+permanent HTTP, and HTTPS-verification failures are not retried. Creation,
+statement submission, and HC cancellation POSTs are never automatically replayed.
+In HC, cancellation receives at most half the remote-cleanup budget so release
+can still be attempted. Close can separately wait up to `request_timeout` for
+the current local operation to release its lock.
+
+If a `with`-block operation and adapter/PySpark cleanup both fail, the context
+manager raises an exception group containing the **operation error first and
+cleanup error second**. Normally this is `ExceptionGroup`; a body interruption
+such as `KeyboardInterrupt` can require `BaseExceptionGroup`. A single failure
+keeps its normal exception type. Inspect both errors rather than assuming the
+last cleanup message explains why the workload failed.
+
+- **"Livy cleanup could not be confirmed":** the remote resource may remain
+  active. Classic cleanup includes a sanitized failure reason. Check the owned
+  ID and its state in Fabric; repeated `stop()` calls do not start another
+  deletion attempt once close has completed. Never stop shared HC compute to
+  clean up just one client.
+- **"Fabric could not start your high-concurrency (HC) session":** acquisition
+  did not reach a usable session/REPL, so the requested Spark operation was not
+  submitted. The message includes a recognized state (`Failed` or `Deleting`)
+  and the HC allocation ID; unexpected state text is reported as `unrecognized`
+  rather than exposing arbitrary server content. The state alone is not the
+  underlying cause. Check Fabric Monitoring hub startup details, available Spark
+  capacity and the selected published Fabric Environment, if configured. Close
+  the client and create a new `FabricSparkSession` after addressing the issue;
+  the adapter does not automatically reacquire or replay work. The HC allocation
+  ID is a diagnostic identifier, not the shared compute activity name. Do not
+  stop shared HC compute to clean up this client.
+- **Reuse enabled, but the session stopped:** confirm the saved constructor
+  setting was in effect before starting the process. An old environment setting
+  has no effect. Check for failed/uncertain Livy work and cleanup errors; only
+  healthy remote contexts are retained. A Python exception outside Livy does
+  not by itself mark otherwise successful remote work unhealthy.
+- **Remote Spark analysis errors:** recognized failures retain a safe Spark
+  condition such as `TABLE_OR_VIEW_NOT_FOUND` and an actionable explanation.
+  Known exception classes are identified without copying remote SQL, object
+  names, values, credentials or tracebacks. Full diagnostics remain in the
+  Fabric Spark driver logs; unrecognized failures use a redacted message.
+  After a confirmed terminal, recognized read-analysis failure, a new operation
+  can use the same owned session/REPL following a health/identity check. The
+  failed statement is never replayed. This recovery is disabled for writes,
+  sessions with Python execution enabled or owned cache/checkpoint state,
+  nonterminal/truncated errors, and uncertain outcomes. These failures still
+  require closing the client. A session recovered from an analysis failure is
+  deleted on close rather than published for warm reuse.
+- **No printed output yet:** startup, session-lease waits, and remote statement
+  polling can precede the first result. A `livy_statement_prepared` log event
+  does not prove acceptance or completion. Check Fabric state and the complete
+  traceback, not only the last cleanup message.
+
+Forced process/debugger termination does not guarantee cleanup or reuse.
+Release acknowledgement is not proof that Fabric has already reclaimed compute,
+and session closure is not a transaction rollback.
+
+Do not rely on garbage collection to close a session. The Fabric session finalizer
+deliberately performs no cleanup. Use `with FabricSparkSession(...)` or
+`spark.stop()` in `finally`.
+
+### Monitoring hub activity names
+
+Fabric generates activity names; the adapter does not send a custom activity
+name or derive it from the Python filename. Classic runs have been observed as
+`<LakehouseName>_<LivySessionId>`. Fabric
+[documents HC names](https://learn.microsoft.com/en-us/fabric/data-engineering/high-concurrency-livy#monitoring)
+as `HC_<LakehouseName>_<LivySessionId>`, using the **underlying** Livy session ID,
+not the HC allocation or REPL ID.
+
+Several HC clients may therefore share one monitoring activity. The optional
+`session_tag` requests packing; it does not set that activity's name. Correlate
+actual IDs in the adapter logs rather than relying on a display-name format.
+
+## Optional adapter logging
+
+Set `ADAPTER_LOGGING=true` before session construction. Logs append to daily
+`adapter-YYYY-MM-DD.jsonl` files, rolling over on the next event after local midnight.
+Disabled logging creates no files.
+
+Writers in separate client/helper processes lock each complete record before
+appending and flushing it to the shared daily file. Lock contention waits up to
+10 seconds, then raises an explicit logging error instead of silently dropping
+the record. A persistent `.adapter.lock` sidecar leaves the JSONL files readable
+by log viewers during writes. Use a local directory with operating-system
+file-lock support; do not remove the sidecar while writers are running.
+
+The December 11 repeat parsed 794 records with zero malformed lines across the
+logged HC runs, including helper processes. This scoped check verifies the
+concurrent-write fix, not payload redaction or every filesystem's lock semantics.
+See [current validation](development.md#current-validation).
+
+Source/editable installs use repository-root `logs`, regardless of launch directory.
+Installed packages detect a checkout above the working directory, otherwise using
+the initial working directory's `logs`. Override with `adapter_log_directory`;
+relative overrides are fixed at construction and do not enable logging themselves.
+
+Records include timestamp, process/session/operation IDs, incoming `logical_plan`,
+and exact `livy_statement_prepared` code. A prepared statement is **not proof of
+successful submission**. Replaying a response does not log or submit another
+workload. Log-write failures are explicit and prevent unlogged statement submission.
+
+Classic reuse events carry `livy_session_id`. HC lifecycle events are
+`livy_hc_acquired`, `livy_hc_ready`, and `livy_hc_release_requested`; readiness
+records correlate `hc_session_id`, `livy_session_id`, and `repl_id`. The local
+Connect `session_id` is a different identifier. An HC release-requested event
+records API acknowledgement, not verified terminal cleanup. Raw packing tags
+are omitted from lifecycle events. These events are not a complete HTTP/polling
+trace or durable reuse journal; interpret them alongside successful context exit.
+Retain the full application traceback when diagnosing failures.
+
+**Logs contain full queries, identifiers, literals, local-data payloads, and write
+options.** They do not redact these payloads. Authentication headers/credentials
+and result rows are not separate diagnostic fields. Restrict access and manage
+retention/disk usage; logs are Git-ignored and excluded from package builds.
+
+Open JSONL with a viewer, or launch the local Log Explorer from a repository
+checkout (the viewer is not included in the wheel):
+
+```powershell
+.\.venv\Scripts\python.exe tools\log_dashboard.py
+```
+
+Alternatively use [open_log_dashboard.cmd](../tools/open_log_dashboard.cmd).
+The read-only loopback server opens a browser and discovers root logs. Use
+`--directory "D:\other\logs"` or `--no-browser` as needed; Ctrl+C stops it.
+Refresh to see appended events, filter/group by IDs, expand payloads, or compare
+two rows. Limits are 20 MiB/file, 60 MiB/selection, and 50,000 entries; malformed
+lines/read failures are reported. Processing stays local, with no external uploads
+or persistent browser storage. The viewer does not redact content.
+
+## Debugging in VS Code
+
+With a repository checkout, select its `.venv` interpreter and the **Fabric: batch analytics
+(debugger-safe)** profile in [launch.json](../.vscode/launch.json), then set breakpoints
+in [batch_analytics.py](../examples/batch_analytics.py) and press F5.
+
+The profile sets `FABRIC_DEBUGGER_SAFE_MODE=true` and `subProcess=false`, moving
+the same bridge/authentication/Livy backend into an automatically managed local
+helper. Otherwise a breakpoint can pause the bridge needed by synchronous
+DataFrame inspection and appear to hang. Normal runs stay in-process.
+
+You can instead pass `debugger_safe=True`; keep `subProcess=false` and do not
+attach to the helper. Credentials cross an anonymous pipe, not argv, environment,
+or temporary files. Startup/cleanup failures are explicit, with no silent fallback.
+
+Variable inspection may request settings/schema or eager-display data and start a
+Livy session while paused. Avoid watches that repeatedly execute actions. Remote
+Spark computations cannot be stepped through locally. A queued Fabric session is
+also a possible wait, distinct from debugger deadlock; startup has a finite deadline.
+Prefer normal context exit: helper cleanup on parent-pipe EOF is attempted, but
+forced debugger termination does not guarantee remote cancellation or reuse.

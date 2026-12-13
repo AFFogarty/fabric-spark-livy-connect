@@ -1,0 +1,139 @@
+name: Publish reviewed wheel
+
+# Never publishes on pushes, tags, PRs, releases, or completion of another run.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Package index (configure its protected environment and Trusted Publisher first)
+        required: true
+        type: choice
+        options: [testpypi, pypi]
+        default: testpypi
+      tag:
+        description: Existing immutable v<version> tag on main, matching pyproject.toml
+        required: true
+        type: string
+      sdk-redistribution-approved:
+        description: Owner has approved public redistribution of the exact bundled SDK candidate
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: publish-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  source:
+    # Always dispatch the trusted workflow definition from main, not the tag.
+    if: github.ref == 'refs/heads/main' && github.repository == 'arshadali-dev/fabric-spark-livy-connect'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+      tag-object: ${{ steps.resolve.outputs.tag-object }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Reject invalid inputs before resolving a ref
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          TARGET: ${{ inputs.target }}
+          SDK_REDISTRIBUTION_APPROVED: ${{ inputs.sdk-redistribution-approved }}
+        run: |
+          test "$SDK_REDISTRIBUTION_APPROVED" = true
+          [[ "$TARGET" == testpypi || "$TARGET" == pypi ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve matching version tag on main to immutable commit
+        id: resolve
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          git check-ref-format "refs/tags/$RELEASE_TAG"
+          tag_object=$(git rev-parse --verify "refs/tags/$RELEASE_TAG")
+          commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main
+          git checkout --detach "$commit"
+          # The project has exactly one top-level, quoted version assignment.
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' pyproject.toml)
+          test "$RELEASE_TAG" = "v$version"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tag-object=$tag_object" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          printf 'Source: `%s` at `%s`\n' "$RELEASE_TAG" "$commit" >> "$GITHUB_STEP_SUMMARY"
+
+  validate:
+    needs: source
+    # Re-run the complete CI gate for this exact commit, not a branch's last
+    # green run. Build once; every matrix leg and publication use these bytes.
+    uses: ./.github/workflows/validation.yml
+    with:
+      source-ref: ${{ needs.source.outputs.commit }}
+      expected-version: ${{ needs.source.outputs.version }}
+
+  publish:
+    needs: [source, validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Owners must configure approval, self-review and ref restrictions in
+    # GitHub. A YAML environment name alone is not an approval mechanism.
+    environment:
+      name: ${{ inputs.target }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Re-fetch source after environment approval
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Refuse moved or deleted release tags
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          EXPECTED_COMMIT: ${{ needs.source.outputs.commit }}
+          EXPECTED_TAG_OBJECT: ${{ needs.source.outputs.tag-object }}
+        run: |
+          test "$(git rev-parse --verify "refs/tags/$RELEASE_TAG")" = "$EXPECTED_TAG_OBJECT"
+          test "$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")" = "$EXPECTED_COMMIT"
+          git merge-base --is-ancestor "$EXPECTED_COMMIT" refs/remotes/origin/main
+          git checkout --detach "$EXPECTED_COMMIT"
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.validate.outputs.artifact-id }}
+          path: ci-dist
+          merge-multiple: true
+      - name: Verify exact validated bytes and select only the wheel
+        env:
+          MANIFEST_SHA256: ${{ needs.validate.outputs.manifest-sha256 }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          python tools/release_artifacts.py verify-bundle ci-dist --manifest-sha256 "$MANIFEST_SHA256" --version "$VERSION"
+          python tools/release_artifacts.py verify-handoff ci-dist dist --version "$VERSION"
+          python tools/release_artifacts.py public-preflight ci-dist --version "$VERSION"
+          mkdir ci-publish
+          cp -- "ci-dist/fabric_spark_livy_connect-${VERSION}-py3-none-any.whl" ci-publish/
+          sha256sum ci-publish/*.whl >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish wheel with OIDC and PEP 740 attestations
+        uses: pypa/gh-action-pypi-publish@ed0c53931b1dc9bd32cbe73a98c7f6766f8a527e # v1.13.0
+        with:
+          repository-url: ${{ inputs.target == 'testpypi' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
+          packages-dir: ci-publish/
+          attestations: true
+          print-hash: true
+          skip-existing: false

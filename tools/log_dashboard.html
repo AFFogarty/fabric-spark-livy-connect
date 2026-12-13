@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <!-- DASHBOARD_BOOTSTRAP -->
+  <title>Fabric Spark Livy Connect - Log Explorer</title>
+  <style>
+    :root { color-scheme: light; font: 14px/1.5 system-ui, sans-serif; color: #183042; background: #f3f6fa; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { padding: 24px 28px; background: #12384a; color: white; }
+    h1 { margin: 0 0 6px; font-size: 25px; }
+    h2 { margin: 0 0 12px; font-size: 19px; }
+    p { margin: 6px 0; }
+    main { padding: 20px 28px 40px; }
+    .panel { background: white; border: 1px solid #cdd8e3; border-radius: 10px; padding: 18px; margin-bottom: 18px; }
+    .toolbar, .filters, .stats, .pager { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+    .filters { margin-top: 16px; }
+    .field { display: flex; flex-direction: column; gap: 5px; min-width: 160px; flex: 1; }
+    .file-field { flex: 3; min-width: 240px; }
+    .file-picker { align-items: start; }
+    #file-select { min-height: 190px; padding: 4px; }
+    #file-select option { padding: 7px 9px; }
+    label { font-weight: 600; }
+    button, input, select { font: inherit; }
+    button, input:not([type="checkbox"]), select { min-height: 38px; border: 1px solid #a7b8c8; border-radius: 5px; padding: 7px 10px; }
+    input:not([type="checkbox"]), select { width: 100%; background: white; color: #183042; }
+    button { background: #edf3f8; color: #183042; cursor: pointer; }
+    button.primary { background: #00796f; border-color: #00796f; color: white; }
+    button:disabled { opacity: .5; cursor: default; }
+    :focus-visible { outline: 3px solid #00796f; outline-offset: 3px; }
+    .muted { color: #536878; font-size: 13px; }
+    header .muted { color: #d1e6ed; }
+    .stats { align-items: center; margin-top: 14px; }
+    .stat { padding: 6px 12px; border-radius: 6px; background: #eef5f8; font-variant-numeric: tabular-nums; }
+    #status { min-height: 22px; margin: 12px 0 0; }
+    #notice { color: #934b00; min-height: 21px; }
+    #issues { border: 1px solid #dbac55; background: #fff8e9; margin-top: 12px; padding: 10px; border-radius: 6px; }
+    #issue-list { max-height: 180px; overflow: auto; overflow-wrap: anywhere; }
+    .table-wrap { overflow: auto; max-height: 70vh; border: 1px solid #cdd8e3; border-radius: 6px; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    caption { text-align: left; padding: 10px; background: #f5f8fb; }
+    th, td { border-bottom: 1px solid #e0e7ed; padding: 10px; vertical-align: top; }
+    thead th { position: sticky; top: 0; z-index: 1; background: #e9f0f6; white-space: nowrap; }
+    tbody tr.entry:nth-child(even) { background: #fafcfe; }
+    tbody tr.selected { background: #e3f4ef !important; }
+    tr.group th { background: #dfeaf2; border-top: 2px solid #bbcddc; overflow-wrap: anywhere; }
+    td.identity { min-width: 265px; }
+    td.payload { min-width: 260px; max-width: 480px; }
+    td.time { min-width: 210px; }
+    td.event { min-width: 200px; }
+    .id { margin: 0 0 5px; overflow-wrap: anywhere; }
+    .id strong { display: block; color: #536878; font-size: 11px; text-transform: uppercase; }
+    code, pre { font: 12px/1.55 ui-monospace, Consolas, monospace; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; max-height: 320px; overflow: auto; padding: 10px; background: #f1f5f8; border-radius: 4px; }
+    summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+    .badge { display: inline-block; border-radius: 5px; background: #e3eef8; padding: 3px 7px; font-size: 12px; overflow-wrap: anywhere; }
+    .phase { margin-top: 7px; font-weight: 600; font-size: 12px; }
+    .pager { justify-content: space-between; align-items: center; margin-top: 12px; }
+    .pager-controls { display: flex; gap: 10px; align-items: center; }
+    .compare-table { table-layout: fixed; }
+    .compare-table th:first-child { width: 150px; }
+    .compare-table td { overflow-wrap: anywhere; min-width: 0; }
+    .compare-table .different { background: #fff3d9; }
+    .compare-table pre { margin: 0; }
+    #compare-summary { margin-bottom: 12px; }
+    .empty { padding: 28px; color: #536878; text-align: center; }
+    @media (max-width: 700px) {
+      header, main { padding: 16px; }
+      .panel { padding: 12px; }
+      .field, .file-field { min-width: 100%; }
+      .compare-table { min-width: 680px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Fabric Spark Livy Connect - Log Explorer</h1>
+    <p>Follow a process from logical plan to generated Livy code. Compare any two entries side by side.</p>
+    <p class="muted">Local only. No uploads, external services, or browser storage. Logs may contain sensitive query text.</p>
+  </header>
+  <main>
+    <section class="panel" aria-label="Log selection and filters">
+      <div class="toolbar">
+        <button id="refresh-files" class="primary" type="button" hidden>Refresh files</button>
+        <button id="default-folder" type="button" hidden>Default logs folder</button>
+        <button id="choose-folder" type="button">Choose different folder</button>
+        <button id="choose-files" type="button">Choose log files</button>
+        <button id="clear" type="button">Clear loaded data</button>
+        <input id="folder-input" type="file" webkitdirectory multiple hidden aria-label="Choose logs folder">
+        <input id="files-input" type="file" accept=".jsonl,.ndjson,.log" multiple hidden aria-label="Choose log files">
+      </div>
+      <p id="folder-info" class="muted">For automatic folder listing, start tools/open_log_dashboard.cmd. Or choose a folder/files manually.</p>
+      <p class="muted">All JSONL, NDJSON, and JSON-line .log files are listed below. Newest log date first (adapter-YYYY-MM-DD), otherwise newest modification date. Click a file to inspect it.</p>
+      <div class="filters file-picker">
+        <div class="field"><label for="file-filter">Filter filenames</label><input id="file-filter" type="search" placeholder="e.g. 2026-09-20" autocomplete="off"></div>
+        <div class="field file-field"><label for="file-select">Log files - newest date first</label><select id="file-select" size="7"><option value="">Loading / choose a folder</option></select></div>
+      </div>
+      <div class="filters">
+        <div class="field"><label for="group-by">Group rows by</label><select id="group-by">
+          <option value="process_id">Process ID</option><option value="group_id">Group ID (if present)</option>
+          <option value="session_id">Connect session ID</option><option value="operation_id">Operation ID</option>
+          <option value="livy_session_id">Livy session ID</option><option value="">No grouping</option>
+        </select></div>
+        <div class="field"><label for="group-filter">Process / group filter</label><select id="group-filter"><option value="">All groups</option></select></div>
+        <div class="field"><label for="event-filter">Event</label><select id="event-filter"><option value="">All events</option></select></div>
+        <div class="field file-field"><label for="search">Search all fields</label><input id="search" type="search" placeholder="SQL, ID, table name, generated code..." autocomplete="off"></div>
+        <div class="field"><label for="time-order">Entry order</label><select id="time-order"><option value="asc">Oldest first (timeline)</option><option value="desc">Newest first</option></select></div>
+      </div>
+      <div class="stats" aria-label="Summary">
+        <span class="stat" id="file-count">0 log files</span><span class="stat" id="entry-count">0 entries</span>
+        <span class="stat" id="process-count">0 processes</span><span class="stat" id="operation-count">0 operations</span>
+      </div>
+      <p id="status" role="status" aria-live="polite">Starting log explorer...</p>
+      <details id="issues" hidden><summary id="issue-summary">Input warnings</summary><ul id="issue-list"></ul></details>
+    </section>
+
+    <section class="panel" aria-label="Log entries">
+      <h2>Event timeline</h2>
+      <p class="muted">Each row is one log entry. SQL command = local validation; show_string = preview action. A prepared statement is not proof of submission.</p>
+      <p class="muted">Cleanup entries may lack session/operation IDs; group by Process ID to keep them together. Process IDs may be reused across runs; use session/operation IDs for precise correlation. Group ID is optional and is not inferred.</p>
+      <p id="notice" role="alert"></p>
+      <div class="table-wrap">
+        <table id="entries">
+          <caption id="table-caption">No entries loaded</caption>
+          <thead><tr><th scope="col">Compare</th><th scope="col">Timestamp / source</th><th scope="col">Event / plan type</th><th scope="col">Process / group / session IDs</th><th scope="col">SQL</th><th scope="col">Generated code</th><th scope="col">Logical plan / full entry</th></tr></thead>
+          <tbody id="rows"><tr><td colspan="7" class="empty">Choose log files to see their entries.</td></tr></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <div class="pager-controls"><button id="previous" disabled type="button">Previous</button><span id="page-info">Page 0 of 0</span><button id="next" disabled type="button">Next</button></div>
+        <span class="muted">100 entries per page. Expand a cell to inspect the full payload.</span>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="Entry comparison">
+      <div class="toolbar"><h2>Side-by-side comparison</h2><button id="clear-comparison" type="button">Clear comparison</button></div>
+      <p id="compare-summary">Select up to two rows using the Compare checkboxes. Selection is kept across table filters and pages.</p>
+      <div class="table-wrap"><table class="compare-table" id="comparison" hidden>
+        <caption>Different fields are highlighted. JSON object key ordering is ignored.</caption>
+        <thead><tr><th scope="col">Field</th><th scope="col" id="left-title">Entry A</th><th scope="col" id="right-title">Entry B</th></tr></thead>
+        <tbody id="comparison-rows"></tbody>
+      </table></div>
+    </section>
+  </main>
+  <script>
+    "use strict";
+    (() => {
+      const $ = id => document.getElementById(id);
+      const PAGE_SIZE = 100;
+      const MAX_FILE_BYTES = 20 * 1024 * 1024;
+      const MAX_TOTAL_BYTES = 60 * 1024 * 1024;
+      const MAX_ENTRIES = 50000;
+      const apiToken = document.querySelector('meta[name="dashboard-api-token"]')?.content;
+      const state = { files: [], records: [], selected: new Map(), page: 0, generation: 0, catalogGeneration: 0, source: "local", listWarnings: [] };
+      const groupNames = { process_id: "Process", group_id: "Group", session_id: "Connect session", operation_id: "Operation", livy_session_id: "Livy session" };
+      const text = value => value === undefined ? "(absent)" : value === null ? "(null)" : typeof value === "object" ? JSON.stringify(value, null, 2) : String(value);
+      const element = (tag, content, className) => {
+        const node = document.createElement(tag);
+        if (content !== undefined) node.textContent = content;
+        if (className) node.className = className;
+        return node;
+      };
+      const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+      function planType(record) {
+        const plan = record.data.plan;
+        if (plan?.command?.sql_command) return "SQL command - local validation";
+        if (plan?.root?.show_string) return "show_string - preview action";
+        if (plan) return "Other logical plan";
+        return record.data.event === "livy_statement_prepared" ? "Generated Livy workload" : "Session / other event";
+      }
+      function sqlText(record) {
+        const data = record.data;
+        return data.sql ?? data.plan?.command?.sql_command?.input?.sql?.query
+          ?? data.plan?.root?.show_string?.input?.sql?.query;
+      }
+      function details(label, value) {
+        const node = element("details");
+        node.append(element("summary", label), element("pre", text(value)));
+        return node;
+      }
+      function showIssues(issues) {
+        $("issues").hidden = issues.length === 0;
+        $("issue-summary").textContent = `${issues.length} input warning(s) - some data could not be loaded`;
+        $("issue-list").replaceChildren(...issues.slice(0, 100).map(issue => element("li", issue)));
+        if (issues.length > 100) $("issue-list").append(element("li", `${issues.length - 100} additional warnings omitted from this list.`));
+      }
+      function matchingFiles() {
+        const query = $("file-filter").value.toLowerCase();
+        return state.files.filter(item => item.name.toLowerCase().includes(query));
+      }
+      function fileDate(file) {
+        const match = /^adapter-(\d{4}-\d{2}-\d{2})(?:[.-]|$)/i.exec(file.name);
+        if (match) {
+          const date = Date.parse(`${match[1]}T00:00:00Z`);
+          if (Number.isFinite(date) && new Date(date).toISOString().slice(0, 10) === match[1]) return date;
+        }
+        return file.lastModified;
+      }
+      async function apiRequest(path) {
+        const response = await fetch(path, {
+          headers: { "X-Log-Dashboard-Token": apiToken }, cache: "no-store",
+          credentials: "omit", redirect: "error"
+        });
+        if (!response.ok) {
+          const detail = await response.json();
+          throw new Error(`Local server HTTP ${response.status}: ${detail.error}`);
+        }
+        return response;
+      }
+      async function loadDefaultFolder() {
+        const generation = ++state.catalogGeneration;
+        ++state.generation;
+        $("status").textContent = "Listing the default logs folder...";
+        try {
+          const listing = await (await apiRequest("/api/files")).json();
+          if (generation !== state.catalogGeneration) return;
+          const files = listing.files.map(file => ({
+            ...file,
+            text: async () => (await apiRequest(`/api/files/${encodeURIComponent(file.id)}`)).text()
+          }));
+          acceptFiles(files, "server", listing.warnings, `Current folder: ${listing.directory}. Refresh files to read updates.`);
+        } catch (error) {
+          if (generation !== state.catalogGeneration) return;
+          acceptFiles([], "server", [error.message], "Default folder unavailable.");
+          $("status").textContent = "Cannot load the default logs folder. Review the warning and retry Refresh files.";
+        }
+      }
+      function acceptFiles(files, source = "local", warnings = [], folderLabel = "") {
+        ++state.catalogGeneration;
+        state.source = source;
+        state.listWarnings = warnings;
+        $("refresh-files").disabled = source !== "server";
+        $("folder-info").textContent = folderLabel || "Using manually selected files/folder (including subfolders). Re-select it to read updates, or return to the default folder.";
+        state.files = Array.from(files).filter(file => /\.(jsonl|ndjson|log)$/i.test(file.name))
+          .map((file, index) => ({ file, id: String(index), name: file.webkitRelativePath || file.name }))
+          .sort((a, b) => fileDate(b.file) - fileDate(a.file) || b.file.lastModified - a.file.lastModified || b.name.localeCompare(a.name));
+        $("file-filter").value = "";
+        $("file-select").value = "";
+        refreshFileOptions();
+      }
+      function refreshFileOptions() {
+        const previous = $("file-select").value;
+        const files = matchingFiles();
+        const options = files.map(item => new Option(
+          `${item.name} | modified ${new Date(item.file.lastModified).toLocaleString()} | ${(item.file.size / 1024).toFixed(1)} KB`, item.id));
+        if (files.length) options.unshift(new Option("All matching log files", "all"));
+        else options.push(new Option("No matching log files", ""));
+        $("file-select").replaceChildren(...options);
+        $("file-select").value = previous === "all" && files.length ? "all"
+          : files.some(item => item.id === previous) ? previous : files[0]?.id ?? "";
+        $("file-count").textContent = `${files.length} / ${state.files.length} log files`;
+        loadSelection();
+      }
+      async function loadSelection() {
+        const generation = ++state.generation;
+        const selection = $("file-select").value;
+        const files = matchingFiles().filter(item => selection === "all" || item.id === selection);
+        state.records = [];
+        state.selected.clear();
+        state.page = 0;
+        $("notice").textContent = "";
+        showIssues(state.listWarnings);
+        refreshDataFilters();
+        render();
+        renderComparison();
+        if (!files.length) {
+          $("status").textContent = "No matching log files. Choose a folder/files or change the filename filter.";
+          return;
+        }
+        $("status").textContent = `Reading ${files.length} file(s) locally...`;
+        const records = [];
+        const issues = [...state.listWarnings];
+        let bytes = 0;
+        reading: for (const item of files) {
+          if (item.file.size > MAX_FILE_BYTES) {
+            issues.push(`${item.name}: exceeds the 20 MiB per-file limit; file skipped.`);
+            continue;
+          }
+          if (bytes + item.file.size > MAX_TOTAL_BYTES) {
+            issues.push(`${item.name}: exceeds the 60 MiB selection limit; file skipped. Select fewer files.`);
+            continue;
+          }
+          let content;
+          try {
+            content = await item.file.text();
+          } catch (error) {
+            if (generation !== state.generation) return;
+            issues.push(`${item.name}: could not read file (${error.message}). Re-select the folder/files.`);
+            continue;
+          }
+          const actualBytes = new TextEncoder().encode(content).byteLength;
+          if (actualBytes > MAX_FILE_BYTES || bytes + actualBytes > MAX_TOTAL_BYTES) {
+            issues.push(`${item.name}: contents exceed the file/selection size limit; file skipped.`);
+            continue;
+          }
+          bytes += actualBytes;
+          if (generation !== state.generation) return;
+          const lines = content.replace(/^\uFEFF/, "").split("\n");
+          for (let index = 0; index < lines.length; index++) {
+            const line = lines[index].trim();
+            if (!line) continue;
+            if (records.length >= MAX_ENTRIES) {
+              issues.push("50,000-entry limit reached; remaining entries/files were not loaded. Select fewer files.");
+              break reading;
+            }
+            try {
+              const data = JSON.parse(line);
+              if (!isObject(data)) throw new Error("Each JSON line must be an object.");
+              records.push({
+                id: `${item.id}:${index + 1}`, file: item.name, line: index + 1, data,
+                time: typeof data.timestamp === "string" ? Date.parse(data.timestamp) : NaN,
+                search: JSON.stringify(data).toLowerCase()
+              });
+            } catch (error) {
+              issues.push(`${item.name}:${index + 1}: ${error.message} (line skipped; it may be partially written).`);
+            }
+            if (index % 250 === 0) {
+              await new Promise(resolve => setTimeout(resolve, 0));
+              if (generation !== state.generation) return;
+            }
+          }
+        }
+        if (generation !== state.generation) return;
+        state.records = records;
+        showIssues(issues);
+        refreshDataFilters();
+        render();
+        $("status").textContent = `Loaded ${records.length} valid entries from ${files.length} selected file(s). ${issues.length ? "Review the input warnings." : "No parsing errors."} ${state.source === "server" ? "Refresh files to read updates." : "Re-select files to read updates."}`;
+      }
+      function groupKey(record) {
+        const field = $("group-by").value;
+        if (!field) return "";
+        const value = record.data[field];
+        return value === undefined || value === null ? "missing" : JSON.stringify(value);
+      }
+      function groupLabel(record) {
+        const field = $("group-by").value;
+        return groupKey(record) === "missing" ? `Unassigned ${groupNames[field]} ID` : `${groupNames[field]} ${text(record.data[field])}`;
+      }
+      function refreshGroupOptions() {
+        const previous = $("group-filter").value;
+        const groups = new Map();
+        if ($("group-by").value) {
+          for (const record of state.records) groups.set(groupKey(record), groupLabel(record));
+        }
+        $("group-filter").replaceChildren(new Option("All groups", ""), ...Array.from(groups)
+          .sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }))
+          .map(([key, label]) => new Option(label, key)));
+        $("group-filter").value = groups.has(previous) ? previous : "";
+        $("group-filter").disabled = !$("group-by").value;
+      }
+      function refreshDataFilters() {
+        const previous = $("event-filter").value;
+        const events = Array.from(new Set(state.records.map(record => text(record.data.event)))).sort();
+        $("event-filter").replaceChildren(new Option("All events", ""), ...events.map(event => new Option(event, event)));
+        $("event-filter").value = events.includes(previous) ? previous : "";
+        refreshGroupOptions();
+      }
+      function filteredRecords() {
+        const query = $("search").value.toLowerCase().trim();
+        const event = $("event-filter").value;
+        const group = $("group-filter").value;
+        const direction = $("time-order").value === "asc" ? 1 : -1;
+        return state.records.filter(record => (!query || record.search.includes(query))
+          && (!event || text(record.data.event) === event) && (!group || groupKey(record) === group))
+          .sort((a, b) => {
+            if (Number.isNaN(a.time) && !Number.isNaN(b.time)) return 1;
+            if (!Number.isNaN(a.time) && Number.isNaN(b.time)) return -1;
+            return (Number.isNaN(a.time) ? 0 : (a.time - b.time) * direction)
+              || a.file.localeCompare(b.file) || a.line - b.line;
+          });
+      }
+      function orderedGroups(records) {
+        const groups = new Map();
+        for (const record of records) {
+          const key = groupKey(record);
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(record);
+        }
+        return groups;
+      }
+      function render() {
+        const filtered = filteredRecords();
+        const groups = orderedGroups(filtered);
+        const ordered = Array.from(groups.values()).flat();
+        const pages = Math.ceil(ordered.length / PAGE_SIZE);
+        state.page = Math.max(0, Math.min(state.page, pages - 1));
+        const start = state.page * PAGE_SIZE;
+        const shown = ordered.slice(start, start + PAGE_SIZE);
+        $("entry-count").textContent = `${filtered.length} / ${state.records.length} entries`;
+        const unique = field => new Set(filtered.map(record => record.data[field]).filter(value => value !== null && value !== undefined)).size;
+        $("process-count").textContent = `${unique("process_id")} processes`;
+        $("operation-count").textContent = `${unique("operation_id")} operations`;
+        $("table-caption").textContent = filtered.length
+          ? `Showing entries ${start + 1}-${start + shown.length} of ${filtered.length}. Timestamps include the logged timezone.`
+          : "No entries match the current file and row filters.";
+        $("page-info").textContent = `Page ${pages ? state.page + 1 : 0} of ${pages}`;
+        $("previous").disabled = state.page === 0;
+        $("next").disabled = state.page + 1 >= pages;
+        const fragment = document.createDocumentFragment();
+        let lastGroup;
+        for (const record of shown) {
+          const key = groupKey(record);
+          if ($("group-by").value && key !== lastGroup) {
+            const groupRow = element("tr", undefined, "group");
+            const heading = element("th", `${groupLabel(record)} - ${groups.get(key).length} matching entries`);
+            heading.colSpan = 7;
+            heading.scope = "rowgroup";
+            groupRow.append(heading);
+            fragment.append(groupRow);
+            lastGroup = key;
+          }
+          fragment.append(entryRow(record));
+        }
+        if (!shown.length) {
+          const row = element("tr");
+          const cell = element("td", "No entries to display. Choose logs or clear the filters.", "empty");
+          cell.colSpan = 7;
+          row.append(cell);
+          fragment.append(row);
+        }
+        $("rows").replaceChildren(fragment);
+      }
+      function entryRow(record) {
+        const row = element("tr", undefined, state.selected.has(record.id) ? "entry selected" : "entry");
+        const checkCell = element("td");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = state.selected.has(record.id);
+        checkbox.setAttribute("aria-label", `Compare ${record.file} line ${record.line}`);
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked && state.selected.size >= 2) {
+            checkbox.checked = false;
+            $("notice").textContent = "Select at most two entries. Uncheck a selected row or clear the comparison first.";
+            return;
+          }
+          $("notice").textContent = "";
+          if (checkbox.checked) state.selected.set(record.id, record);
+          else state.selected.delete(record.id);
+          row.classList.toggle("selected", checkbox.checked);
+          renderComparison();
+        });
+        checkCell.append(checkbox);
+        const timeCell = element("td", undefined, "time");
+        timeCell.append(element("div", text(record.data.timestamp)), element("div", `${record.file}:${record.line}`, "muted"));
+        if (Number.isNaN(record.time)) timeCell.append(element("div", "Missing/invalid timestamp; sorted last.", "muted"));
+        const eventCell = element("td", undefined, "event");
+        eventCell.append(element("span", text(record.data.event), "badge"), element("div", planType(record), "phase"));
+        const identityCell = element("td", undefined, "identity");
+        for (const field of ["process_id", "group_id", "session_id", "operation_id", "livy_session_id"]) {
+          if (field === "group_id" && record.data[field] === undefined) continue;
+          const value = element("div", undefined, "id");
+          value.append(element("strong", field.replaceAll("_", " ")), element("code", text(record.data[field])));
+          identityCell.append(value);
+        }
+        const sqlCell = element("td", undefined, "payload");
+        const sql = sqlText(record);
+        sqlCell.append(sql === undefined ? element("span", "No SQL field", "muted") : details("Inspect SQL", sql));
+        const codeCell = element("td", undefined, "payload");
+        codeCell.append(record.data.code === undefined ? element("span", "No generated code", "muted") : details("Inspect generated code", record.data.code));
+        const planCell = element("td", undefined, "payload");
+        if (record.data.plan !== undefined) planCell.append(details("Inspect logical plan", record.data.plan));
+        planCell.append(details("Full JSON entry", record.data));
+        row.append(checkCell, timeCell, eventCell, identityCell, sqlCell, codeCell, planCell);
+        return row;
+      }
+      function canonical(value) {
+        if (value === undefined) return "undefined";
+        if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+        if (isObject(value)) return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
+        return JSON.stringify(value);
+      }
+      function renderComparison() {
+        const selected = Array.from(state.selected.values());
+        $("comparison").hidden = selected.length === 0;
+        $("compare-summary").textContent = selected.length === 2
+          ? "Comparing two entries. Highlighted fields differ; selection remains visible even if a row is filtered out."
+          : selected.length === 1 ? "One entry selected. Select a second row to compare."
+            : "Select up to two rows using the Compare checkboxes. Selection is kept across table filters and pages.";
+        $("left-title").textContent = selected[0] ? `${selected[0].file}:${selected[0].line}` : "Entry A";
+        $("right-title").textContent = selected[1] ? `${selected[1].file}:${selected[1].line}` : "Select a second entry";
+        const fields = new Set(["timestamp", "event", "process_id", "group_id", "session_id", "operation_id", "livy_session_id"]);
+        for (const record of selected) for (const key of Object.keys(record.data)) fields.add(key);
+        const fragment = document.createDocumentFragment();
+        for (const field of ["Plan type (derived)", "SQL (derived)", ...fields]) {
+          const values = selected.map(record => field === "Plan type (derived)" ? planType(record) : field === "SQL (derived)" ? sqlText(record) : record.data[field]);
+          const different = selected.length === 2 && canonical(values[0]) !== canonical(values[1]);
+          const row = element("tr", undefined, different ? "different" : "");
+          const heading = element("th", field);
+          heading.scope = "row";
+          row.append(heading, element("td"), element("td"));
+          for (let index = 0; index < 2; index++) {
+            row.children[index + 1].append(element("pre", index < selected.length ? text(values[index]) : "-"));
+          }
+          fragment.append(row);
+        }
+        $("comparison-rows").replaceChildren(fragment);
+      }
+      $("choose-folder").addEventListener("click", () => $("folder-input").click());
+      $("refresh-files").addEventListener("click", loadDefaultFolder);
+      $("default-folder").addEventListener("click", loadDefaultFolder);
+      $("choose-files").addEventListener("click", () => $("files-input").click());
+      for (const id of ["folder-input", "files-input"]) {
+        $(id).addEventListener("change", event => {
+          if (event.target.files.length) acceptFiles(event.target.files);
+          event.target.value = "";
+        });
+      }
+      let fileTimer, searchTimer;
+      $("file-filter").addEventListener("input", () => {
+        clearTimeout(fileTimer);
+        fileTimer = setTimeout(refreshFileOptions, 150);
+      });
+      $("file-select").addEventListener("change", loadSelection);
+      $("group-by").addEventListener("change", () => {
+        $("group-filter").value = "";
+        refreshGroupOptions();
+        state.page = 0;
+        render();
+      });
+      for (const id of ["group-filter", "event-filter", "time-order"]) {
+        $(id).addEventListener("change", () => { state.page = 0; render(); });
+      }
+      $("search").addEventListener("input", () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => { state.page = 0; render(); }, 150);
+      });
+      $("previous").addEventListener("click", () => { state.page--; render(); });
+      $("next").addEventListener("click", () => { state.page++; render(); });
+      $("clear-comparison").addEventListener("click", () => {
+        state.selected.clear();
+        $("notice").textContent = "";
+        render();
+        renderComparison();
+      });
+      $("clear").addEventListener("click", () => {
+        clearTimeout(fileTimer);
+        clearTimeout(searchTimer);
+        $("search").value = "";
+        $("event-filter").value = "";
+        $("group-filter").value = "";
+        acceptFiles([]);
+      });
+      if (apiToken) {
+        $("refresh-files").hidden = false;
+        $("default-folder").hidden = false;
+        loadDefaultFolder();
+      } else {
+        $("status").textContent = "Automatic listing requires the local launcher (tools/open_log_dashboard.cmd). You can also choose a folder or files manually.";
+      }
+    })();
+  </script>
+</body>
+</html>

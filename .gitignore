@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+/dist/*
+!/dist/fabric_spark_livy_connect-*.whl
+!/dist/microsoft_fabric_livy-*.whl
+!/dist/SHA256SUMS
+build/
+logs/
+*.egg-info/
+.env
+.env.*
+!.env.example
