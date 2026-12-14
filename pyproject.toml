@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fabric-spark-livy-connect"
-version = "1.0.0"
+version = "1.0.1.dev1"
 description = "A client-side Spark Connect batch analytics and writes adapter for Microsoft Fabric Livy"
 dynamic = ["readme"]
 requires-python = ">=3.11"

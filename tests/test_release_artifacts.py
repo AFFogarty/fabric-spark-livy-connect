@@ -14,10 +14,10 @@ from tools import release_artifacts as release
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def bundle(tmp_path: Path) -> tuple[Path, str]:
+def bundle(tmp_path: Path, version: str = "1.0.0") -> tuple[Path, str]:
     for name in (
-        "fabric_spark_livy_connect-1.0.0-py3-none-any.whl",
-        "fabric_spark_livy_connect-1.0.0.tar.gz",
+        f"fabric_spark_livy_connect-{version}-py3-none-any.whl",
+        f"fabric_spark_livy_connect-{version}.tar.gz",
     ):
         (tmp_path / name).write_bytes(b"fixture")
     (tmp_path / release.SDK_FILENAME).write_bytes(
@@ -36,9 +36,10 @@ def manifest(directory: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_approved_sdk_and_complete_bundle(tmp_path: Path) -> None:
-    directory, digest = bundle(tmp_path)
-    release.verify_bundle(directory, digest, "1.0.0")
+@pytest.mark.parametrize("version", ["1.0.0", "1.0.1.dev1"])
+def test_approved_sdk_and_complete_bundle(tmp_path: Path, version: str) -> None:
+    directory, digest = bundle(tmp_path, version)
+    release.verify_bundle(directory, digest, version)
 
 
 @pytest.mark.parametrize("change", [None, "line-endings", "manifest", "extra", "missing"])
