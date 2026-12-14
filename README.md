@@ -141,6 +141,31 @@ Replace the sample with your own query or DataFrame operations. For example,
 inside the same `with` block, use `spark.sql("SELECT * FROM dbo.orders LIMIT 5").show()`
 with a table you can access.
 
+## Agentic workflow
+
+[Instructions](AGENTS.md), [skill](.github/skills/setup-fabric-spark-client/SKILL.md),
+[guide](docs/agent-setup.md).
+
+> Set up a new client application using
+> https://github.com/arshadali-dev/fabric-spark-livy-connect.
+> Read its AGENTS.md and follow the setup-fabric-spark-client skill. Preserve
+> existing files, guide me through authentication, and obtain approval before
+> running a billable Fabric test.
+
+Append neither, either, or both:
+
+**Optional #1 - create `.env`:**
+
+```dotenv
+FABRIC_WORKSPACE_ID=<workspace-id>
+FABRIC_LAKEHOUSE_ID=<lakehouse-id>
+FABRIC_ENVIRONMENT_ID=<environment-id>
+```
+
+Environment ID: optional; blank uses default.
+
+**Optional #2:** Copy public examples locally.
+
 ## More information
 
 | Need | Guide |
