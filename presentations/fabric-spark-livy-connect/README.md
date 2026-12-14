@@ -62,13 +62,13 @@ the repository root in a dedicated environment:
 
 ```powershell
 python -m pip install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-python -m pip install .\dist\fabric_spark_livy_connect-1.0.0-py3-none-any.whl
+python -m pip install .\dist\fabric_spark_livy_connect-1.0.1.dev1-py3-none-any.whl
 python -m pip check
 ```
 
 Other dependencies still download from the configured index; this is not a
-complete offline bundle. These development-handoff wheels do not constitute a
-new published `1.0.0` release. Source identity and upgrade requirements are in
+complete offline bundle. The connector's `1.0.1.dev1` development handoff is not an
+official Microsoft release or a new PyPI publication. Source identity and upgrades are in
 the [SDK guide](../../docs/installation.md#fabric-livy-sdk-default).
 
 Omitting `livy_client` now selects the SDK in both normal and debugger-safe

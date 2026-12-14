@@ -8,6 +8,16 @@ Use familiar PySpark APIs to query tables, run analytics, read and write remote
 data, and return rows, pandas DataFrames or Arrow tables. No local Java or Spark
 installation, hosted gateway, or remote adapter deployment is required.
 
+> **Personal community project - not an official Microsoft release.** I created this
+> connector to give Spark developers a Spark Connect-like experience when working
+> with Microsoft Fabric Spark from their own machines. This connector is not
+> supported by Microsoft.
+>
+> Community members are welcome to fork this repository, extend its capabilities,
+> submit pull requests, or report issues. I will do my best to review contributions
+> and address reported issues in future releases. Support is provided on a best-effort
+> basis, without guaranteed response times or release commitments.
+
 For a visual overview, [view the presentation PDF](presentations/fabric-spark-livy-connect/Fabric-Spark-Livy-Connect.pdf)
 directly on GitHub, [download PowerPoint](presentations/fabric-spark-livy-connect/Fabric-Spark-Livy-Connect.pptx),
 or explore the [presentation guide and browser slides](presentations/fabric-spark-livy-connect/README.md).
@@ -41,7 +51,7 @@ Open [dist](dist/) and use **Download raw file** for each file:
 | File | Download |
 | --- | --- |
 | Fabric Livy SDK | [SDK wheel](dist/microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl) |
-| Connector | [Connector wheel](dist/fabric_spark_livy_connect-1.0.0-py3-none-any.whl) |
+| Connector | [Connector wheel](dist/fabric_spark_livy_connect-1.0.1.dev1-py3-none-any.whl) |
 | Checksums | [SHA256SUMS](dist/SHA256SUMS) |
 
 Keep the files together and use the same approved handoff for both wheels.
@@ -49,7 +59,7 @@ Compare the following hashes with the trusted checksum file before installing:
 
 ```powershell
 Get-FileHash .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl -Algorithm SHA256
-Get-FileHash .\fabric_spark_livy_connect-1.0.0-py3-none-any.whl -Algorithm SHA256
+Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev1-py3-none-any.whl -Algorithm SHA256
 ```
 
 ### 2. Create an environment and install SDK first
@@ -57,7 +67,7 @@ Get-FileHash .\fabric_spark_livy_connect-1.0.0-py3-none-any.whl -Algorithm SHA25
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.0-py3-none-any.whl
+.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev1-py3-none-any.whl
 .\.venv\Scripts\python.exe -m pip check
 ```
 

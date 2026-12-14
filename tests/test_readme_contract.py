@@ -239,6 +239,19 @@ def test_readme_is_a_short_five_step_wheel_only_quick_start() -> None:
         assert f"(docs/{path.name})" in README
 
 
+def test_readme_introduction_explains_personal_ownership_and_community_support() -> None:
+    introduction = README.split("For a visual overview", 1)[0]
+    text = " ".join(line.removeprefix("> ").strip() for line in introduction.splitlines())
+    for phrase in (
+        "Personal community project", "not an official Microsoft release",
+        "Spark Connect-like experience", "not supported by Microsoft",
+        "fork this repository", "submit pull requests", "report issues",
+        "best-effort", "without guaranteed response times or release commitments",
+    ):
+        assert phrase in text
+    assert README.index("Personal community project") < README.index("For a visual overview")
+
+
 def test_readme_sign_in_describes_alternative_authentication_methods() -> None:
     sign_in = section("3. Sign in")
     assert "Azure CLI is one option" in sign_in

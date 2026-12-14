@@ -33,15 +33,15 @@ dependency for custom-only users; creating a default SDK session will fail.
 Do not install `.[sdk]` or the published `[sdk]` extra until the approved SDK
 wheel is installed locally. Do not substitute an unverified public-index package.
 
-Version `1.0.0` is a final version identifier for Python packaging, so `--pre`
-is not required. The connector's documented preview scope and limitations still apply.
+Version `1.0.1.dev1` is a development preview. Installing the exact wheel file shown
+below does not require `--pre`. The documented preview scope and limitations still apply.
 
 Download both wheels from the intended release's [dist](../dist) directory using
 **Download raw file** for each:
 
 | Package | Download |
 | --- | --- |
-| Connector | [prebuilt 1.0.0 wheel](../dist/fabric_spark_livy_connect-1.0.0-py3-none-any.whl) |
+| Connector | [prebuilt 1.0.1.dev1 wheel](../dist/fabric_spark_livy_connect-1.0.1.dev1-py3-none-any.whl) |
 | Microsoft Fabric Livy SDK | [SDK 0.1.0.dev2 wheel](../dist/microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl) |
 | SHA-256 checksums | [SHA256SUMS](../dist/SHA256SUMS) |
 
@@ -51,10 +51,10 @@ then create a dedicated environment and install the SDK first:
 
 ```powershell
 Get-FileHash .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl -Algorithm SHA256
-Get-FileHash .\fabric_spark_livy_connect-1.0.0-py3-none-any.whl -Algorithm SHA256
+Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev1-py3-none-any.whl -Algorithm SHA256
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.0-py3-none-any.whl
+.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev1-py3-none-any.whl
 .\.venv\Scripts\python.exe -m pip check
 ```
 
@@ -75,9 +75,9 @@ After installing the SDK wheel separately, pip downloads the remaining
 required dependencies during installation. The wheel has the same preview
 scope and Fabric/runtime prerequisites as installation from source.
 
-The migration branch's wheel is a development handoff, not a new published
-`1.0.0` release. Use the wheel pair and checksums from the same handoff. A future
-published connector release must use a new version for changed package bytes.
+The connector wheel is a development handoff (`1.0.1.dev1`), not an official Microsoft
+release or a new PyPI publication. Use the wheel pair and checksums from the same
+handoff. A future published connector release must use a new version for changed bytes.
 
 The public distribution home is
 [fabric-spark-livy-connect](https://github.com/arshadali-dev/fabric-spark-livy-connect).
