@@ -32,6 +32,7 @@ env:
   FABRIC_CONNECT_LIVE_WRITE_TESTS: "0"
   FABRIC_CONNECT_LIVE_ADVANCED_TESTS: "0"
   FABRIC_CONNECT_LIVE_ADVANCED_HC_TESTS: "0"
+  FABRIC_CONNECT_LIVE_MLV_TESTS: "0"
   PYTHONPATH: ""
   PYTHONNOUSERSITE: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
@@ -175,6 +176,7 @@ jobs:
           --ignore=tests/test_live_hc.py
           --ignore=tests/test_live_writes.py
           --ignore=tests/test_live_advanced.py
+          --ignore=tests/test_live_materialized_views.py
       - name: Documentation contracts
         run: python -m pytest tests/test_readme_contract.py -q
       - name: Retain installed-SDK test evidence

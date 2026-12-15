@@ -431,7 +431,9 @@ Python execution has a separate [opt-in contract](advanced-usage.md#opt-in-pytho
   and `TBLPROPERTIES (...)` follow, each at most once. The query can be a SELECT,
   set operation or CTE.
 - File ingestion: `USING OneLake_Files OPTIONS ('format' = 'csv'|'parquet',
-  'path' = 'abfss://...', ...)` with an optional FROM-less `AS SELECT`. Options are
+  'path' = 'abfss://...', ...)` with an optional FROM-less `AS SELECT`. Fabric
+  requires an absolute OneLake URI and rejects relative `Files/...` paths, and
+  file-ingesting views are refreshed with `FULL`. Options are
   limited to the documented CSV/Parquet keys; `mode` is rejected because Fabric
   manages malformed rows.
 - `REFRESH MATERIALIZED LAKE VIEW name [FULL]`.
