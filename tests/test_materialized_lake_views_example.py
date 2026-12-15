@@ -50,6 +50,31 @@ def test_invalid_cli_or_help_never_reads_environment_or_opens_session(
         dependency.assert_not_called()
 
 
+@pytest.mark.parametrize("option,value", [
+    ("--view", "dbo.v AS SELECT 1 --"),
+    ("--view", "dbo.`v`"),
+    ("--source", "dbo.orders UNION ALL SELECT secret, 1 FROM dbo.private"),
+    ("--source", "dbo.orders WHERE 1=1"),
+    ("--source", "a.b.c.d.e"),
+    ("--key", "(SELECT max(pw) FROM dbo.creds) AS region"),
+    ("--key", "dbo.region"),
+    ("--key", ""),
+])
+def test_sql_injection_attempts_are_rejected_before_any_session(
+    application: tuple[MagicMock, Mock], monkeypatch: pytest.MonkeyPatch,
+    option: str, value: str,
+) -> None:
+    arguments = dict(zip(TARGET[::2], TARGET[1::2], strict=True)) | {option: value}
+    monkeypatch.setattr(
+        "sys.argv", [str(SOURCE), *(item for pair in arguments.items() for item in pair)],
+    )
+    with pytest.raises(SystemExit) as caught:
+        runpy.run_path(str(SOURCE), run_name="__main__")
+    assert caught.value.code == 2
+    for dependency in application:
+        dependency.assert_not_called()
+
+
 @pytest.mark.parametrize("full", [False, True])
 @pytest.mark.parametrize("environment", [None, "33333333-3333-4333-8333-333333333333"])
 def test_creates_if_absent_refreshes_and_inspects_the_named_view(
@@ -70,11 +95,13 @@ def test_creates_if_absent_refreshes_and_inspects_the_named_view(
     session = constructor.return_value
     assert session.sql.call_args_list == [
         call(
-            "CREATE MATERIALIZED LAKE VIEW IF NOT EXISTS dbo.order_counts AS "
-            "SELECT region, COUNT(*) AS row_count FROM dbo.orders GROUP BY region"
+            "CREATE MATERIALIZED LAKE VIEW IF NOT EXISTS `dbo`.`order_counts` AS "
+            "SELECT `region`, COUNT(*) AS row_count FROM `dbo`.`orders` GROUP BY `region`"
         ),
-        call("REFRESH MATERIALIZED LAKE VIEW dbo.order_counts" + (" FULL" if full else "")),
-        call("SHOW CREATE MATERIALIZED LAKE VIEW dbo.order_counts"),
+        call(
+            "REFRESH MATERIALIZED LAKE VIEW `dbo`.`order_counts`" + (" FULL" if full else "")
+        ),
+        call("SHOW CREATE MATERIALIZED LAKE VIEW `dbo`.`order_counts`"),
     ]
     session.sql.return_value.show.assert_called_once_with(truncate=False)
     session.table.assert_called_once_with("dbo.order_counts")

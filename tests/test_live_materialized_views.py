@@ -9,6 +9,7 @@ teardown removes only those exact generated names.
 """
 
 import os
+import re
 from collections.abc import Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -93,11 +94,12 @@ def target() -> Iterator[ViewTarget]:
                 backend = LivyClient(config, credential, scopes=credential.scopes)
                 stack.callback(backend.close)
                 # Views depend on tables and earlier views, so drop the newest first.
+                # repr() keeps each generated statement a single Python string literal.
                 cleanup = [
-                    f"spark.sql('DROP MATERIALIZED LAKE VIEW IF EXISTS {name}').collect()"
+                    f"spark.sql({'DROP MATERIALIZED LAKE VIEW IF EXISTS ' + name!r}).collect()"
                     for name in reversed(resource.views)
                 ] + [
-                    f"spark.sql('DROP TABLE IF EXISTS {name}').collect()"
+                    f"spark.sql({'DROP TABLE IF EXISTS ' + name!r}).collect()"
                     for name in resource.tables
                 ]
                 if resource.paths:
@@ -208,7 +210,10 @@ def onelake_folder(spark: FabricSparkSession, path: str, format: str) -> str:
     file = spark.sql(
         f"SELECT _metadata.file_path AS file FROM {format}.`{path}` LIMIT 1"
     ).collect()[0].file
-    return str(file).rsplit("/", 1)[0] + "/"
+    folder = str(file).rsplit("/", 1)[0] + "/"
+    # The URI is embedded in a SQL string literal; accept only the generated folder.
+    assert re.fullmatch(rf"abfss://[\w.-]+@[\w.-]+/[\w.-]+/{re.escape(path)}/", folder), folder
+    return folder
 
 
 def test_live_file_ingesting_views(target: ViewTarget) -> None:

@@ -30,7 +30,7 @@ trusted-answer benchmark datasets; see [qualification scope](development.md#curr
 | [customer_analysis.py](../examples/customer_analysis.py) | Five-row SQL preview of `sf1.store_sales`, followed by its customer summary |
 | [customer_summary_pyspark.py](../examples/customer_summary_pyspark.py) | Equivalent DataFrame query against the same table |
 | [batch_writes.py](../examples/batch_writes.py) | Small local Delta write; requires `--table <schema.table>`, defaults to error-if-exists |
-| [materialized_lake_views.py](../examples/materialized_lake_views.py) | Create a grouped materialized lake view if absent, refresh it, and show its definition and rows; requires `--source`, `--view`, `--key` and a schema-enabled lakehouse |
+| [materialized_lake_views.py](../examples/materialized_lake_views.py) | Create a grouped materialized lake view if absent, refresh it, and show its definition and rows; requires plain-identifier `--source`, `--view`, `--key` (quoted in SQL) and a schema-enabled lakehouse |
 
 The two customer-summary modules create their session on import, but execute the
 query only through `main()`. If imported without calling `main()`, close

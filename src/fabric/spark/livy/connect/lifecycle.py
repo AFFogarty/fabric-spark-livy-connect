@@ -33,7 +33,8 @@ _PRIMITIVE_TYPES = frozenset(
 _RESERVED_PROPERTIES = frozenset(
     {"provider", "location", "path", "external", "owner", "url", "driver", "dbtable", "query"}
 )
-_SPACE = r"(?:\s|--[^\r\n]*(?:\r?\n|$)|/\*[\s\S]*?\*/)"
+# A block comment ends at its first */ so prefix matching stays linear-time.
+_SPACE = r"(?:\s|--[^\r\n]*(?:\r?\n|$)|/\*(?:[^*]|\*(?!/))*\*/)"
 _PREFIX = re.compile(
     rf"^{_SPACE}*(?:CREATE{_SPACE}+"
     rf"(?:(?:OR|REPLACE|GLOBAL|TEMPORARY|TEMP){_SPACE}+)*VIEW\b"

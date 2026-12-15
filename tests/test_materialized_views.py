@@ -1,6 +1,7 @@
 """Fabric materialized lake view SQL is validated locally, then executed verbatim and once."""
 
 import ast
+import time
 from typing import Any
 
 import pytest
@@ -324,6 +325,25 @@ def test_bounds() -> None:
     ]:
         with pytest.raises(UnsupportedOperationError):
             compile_materialized_view_sql(query)
+
+
+@pytest.mark.parametrize("comments", [26, 5000])
+def test_comment_prefix_matching_is_linear(comments: int) -> None:
+    # Overlapping block-comment matches once made these prefixes backtrack exponentially.
+    query = "/**/ " * comments + "X"
+    started = time.perf_counter()
+    assert compile_materialized_view_sql(query) is None
+    assert compile_lifecycle_sql(query) is None
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("query", [
+    "/* a */ CREATE MATERIALIZED LAKE VIEW v AS SELECT 1",
+    "/* a */ /* b */ -- c\nCREATE MATERIALIZED LAKE VIEW v AS SELECT 1",
+    "/** a **/ REFRESH MATERIALIZED LAKE VIEW v",
+])
+def test_leading_comments_are_still_recognized(query: str) -> None:
+    assert compile_materialized_view_sql(query) is not None
 
 
 @pytest.mark.parametrize("query", [
