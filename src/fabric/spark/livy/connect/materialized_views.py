@@ -66,7 +66,12 @@ def compile_materialized_view_sql(query: str) -> DataFramePreview | None:
         raise UnsupportedOperationError("Materialized lake view SQL exceeds the complexity limit.")
     if tokens and tokens[-1].token_type == TokenType.SEMICOLON:
         tokens.pop()
-    _MaterializedViewParser(tokens, query).validate()
+    try:
+        _MaterializedViewParser(tokens, query).validate()
+    except (SqlglotError, RecursionError):
+        raise UnsupportedOperationError(
+            "Unsupported or malformed materialized lake view SQL."
+        ) from None
     return DataFramePreview((), f"spark.sql({query!r})")
 
 
@@ -219,8 +224,15 @@ class _MaterializedViewParser(_LifecycleParser):
                 self.file_options()
             elif self.peek(TokenType.PARTITION_BY) or self.take("PARTITIONED"):
                 clause = "PARTITIONED"
-                # sqlglot fuses whitespace-separated PARTITIONED BY into one token.
+                # sqlglot fuses PARTITIONED BY, PARTITION BY and PARTITIONED_BY into one
+                # token; only the documented spelling is accepted.
                 if self.peek(TokenType.PARTITION_BY):
+                    token = self.tokens[self.index]
+                    if not re.fullmatch(
+                        rf"PARTITIONED{_SPACE}+BY", self.source[token.start:token.end + 1],
+                        re.IGNORECASE,
+                    ):
+                        self.fail()
                     self.index += 1
                 else:
                     self.require("BY")

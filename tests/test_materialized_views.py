@@ -214,6 +214,8 @@ UNSUPPORTED = [
     "CREATE MATERIALIZED LAKE VIEW v PARTITIONED BY (a, A) AS SELECT 1",
     "CREATE MATERIALIZED LAKE VIEW v PARTITIONED BY a AS SELECT 1",
     "CREATE MATERIALIZED LAKE VIEW v PARTITIONED (a) AS SELECT 1",
+    "CREATE MATERIALIZED LAKE VIEW v PARTITION BY (a) AS SELECT 1",
+    "CREATE MATERIALIZED LAKE VIEW v PARTITIONED_BY (a) AS SELECT 1",
     "CREATE MATERIALIZED LAKE VIEW v COMMENT 'x' COMMENT 'y' AS SELECT 1",
     "CREATE MATERIALIZED LAKE VIEW v COMMENT x AS SELECT 1",
     "CREATE MATERIALIZED LAKE VIEW v TBLPROPERTIES ('a'='b') TBLPROPERTIES ('c'='d') "
@@ -317,6 +319,8 @@ def test_bounds() -> None:
         + ",".join(f"a{i}" for i in range(101)) + ") AS SELECT 1",
         "CREATE MATERIALIZED LAKE VIEW v ("
         + ",".join(f"CONSTRAINT c{i} CHECK (a > {i})" for i in range(101)) + ") AS SELECT 1",
+        "CREATE MATERIALIZED LAKE VIEW v (CONSTRAINT c CHECK ("
+        + "(" * 3000 + "a > 0" + ")" * 3000 + ")) AS SELECT 1",
     ]:
         with pytest.raises(UnsupportedOperationError):
             compile_materialized_view_sql(query)
