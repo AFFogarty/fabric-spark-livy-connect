@@ -8,6 +8,14 @@ MUTABLE_SQL_CONFIG_KEYS = frozenset({
     "spark.sql.autoBroadcastJoinThreshold",
     "spark.sql.session.timeZone",
     "spark.sql.ansi.enabled",
+    # Fabric requires this before creating a materialized lake view with REFRESH_HINT.
+    "spark.materialized.lake.views.dv.auto.create.enabled",
+})
+# Fabric reads these session keys without registering them in SQLConf, so Spark's
+# isModifiable() reports False even though spark.conf.set() is the documented usage.
+# Values are still validated locally; Spark still rejects static or core settings.
+UNREGISTERED_SQL_CONFIG_KEYS = frozenset({
+    "spark.materialized.lake.views.dv.auto.create.enabled",
 })
 
 

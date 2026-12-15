@@ -36,8 +36,9 @@ remote runtimes.
 | [Catalog and namespaces](#catalog-discovery) | Discover logical Fabric schemas, tables, views, columns and functions; use SQL `SHOW`/`DESCRIBE`, existence checks and namespace selection/setup |
 | [Remote file readers](advanced-usage.md#remote-file-readers) | Read CSV, JSON, Parquet and text with schemas, inference, options and multiple remote paths |
 | [Small local DataFrames](#small-local-dataframes) | Create DataFrames from Python, pandas, NumPy or Arrow data, with configurable row/byte limits |
-| [Session SQL settings](#session-scoped-sql-settings) | Get/set/unset five supported settings, including shuffle partitions, adaptive execution, broadcast threshold, timezone and ANSI mode |
+| [Session SQL settings](#session-scoped-sql-settings) | Get/set/unset six supported settings, including shuffle partitions, adaptive execution, broadcast threshold, timezone, ANSI mode and the materialized lake view refresh-hint setting |
 | [Views and table lifecycle](#views-and-table-lifecycle) | Create/replace/drop views; rename, alter or truncate tables; manage supported columns and table properties |
+| [Materialized lake views](#fabric-materialized-lake-views) | Create table-based or OneLake file-ingesting Fabric materialized lake views with constraints, refresh hints, partitions and properties; refresh, rename, drop, list and show their definitions |
 | [Batch writes](#batch-writes) | Use V1/V2 writers, merge and SQL writes for supported remote tables and file formats |
 | [Cache and checkpoints](advanced-usage.md#owned-cache-and-checkpoint-state) | Cache/persist/unpersist in classic sessions; create owned local checkpoints in classic/HC or durable checkpoints with an explicit classic-session storage root |
 | [Stateless ML](advanced-usage.md#stateless-ml-transformers) | Compose Tokenizer, RegexTokenizer, StopWordsRemover and Binarizer through standard `pyspark.ml` APIs |
@@ -316,7 +317,7 @@ compatibility requests; they do not expand the supported data-transfer paths.
 The local bridge advertises immutable plan-compression settings: threshold
 `-1` and algorithm `NONE`. Plans remain uncompressed and subject to the existing
 validation and size bounds. These compatibility reads are separate from the
-five mutable session SQL settings.
+six mutable session SQL settings.
 
 ## Analytics, session settings and views
 
@@ -350,6 +351,7 @@ The standard `spark.conf.get`, `set`, `unset` and `isModifiable` APIs support:
 | `spark.sql.autoBroadcastJoinThreshold` | Integer bytes, from `-1` (disabled) through the signed 64-bit maximum |
 | `spark.sql.session.timeZone` | Non-empty timezone string; Spark validates the zone |
 | `spark.sql.ansi.enabled` | Boolean |
+| `spark.materialized.lake.views.dv.auto.create.enabled` | Boolean; Fabric requires `true` before creating a [materialized lake view](#fabric-materialized-lake-views) with `REFRESH_HINT` |
 
 ```python
 spark.conf.set("spark.sql.shuffle.partitions", 4)
@@ -363,7 +365,9 @@ They persist until changed/unset or the session ends; warm reuse may retain them
 They are not automatically restored after every action. Unknown keys, duplicate
 batch keys, silent updates and invalid locally-checkable values are rejected.
 Remote modifiability is checked before applying a batch, but updates are not
-transactional. A failed or unconfirmed update blocks further use of that client,
+transactional. Fabric reads the materialized lake view setting without registering
+it, so `isModifiable` reports `False` for it and that check is skipped for this key only.
+A failed or unconfirmed update blocks further use of that client,
 just like other mutations; close it instead of replaying or attempting a reset.
 Changing arbitrary Hadoop, credential, extension or result-transport settings,
 and general SQL `SET` commands, are not enabled.
@@ -413,6 +417,53 @@ enable mapping automatically. Dropping column metadata does not erase its
 underlying file data. See [Delta's column mapping requirements](https://docs.delta.io/delta-column-mapping/).
 CREATE/REPLACE TABLE and data writes are described under [Batch writes](#batch-writes).
 Python execution has a separate [opt-in contract](advanced-usage.md#opt-in-python-and-pandas-execution).
+
+### Fabric materialized lake views
+
+`spark.sql(...)` accepts the documented Spark SQL for Fabric
+[materialized lake views](https://learn.microsoft.com/fabric/data-engineering/materialized-lake-views/create-materialized-lake-view)
+(MLVs):
+
+- `CREATE [OR REPLACE] MATERIALIZED LAKE VIEW [IF NOT EXISTS] name ... AS query`.
+  Optional parenthesized blocks hold data-quality constraints,
+  `CONSTRAINT c CHECK (condition) [ON MISMATCH DROP|FAIL]`, and one
+  `REFRESH_HINT h UNIQUE (column, ...)`. `PARTITIONED BY (...)`, `COMMENT '...'`
+  and `TBLPROPERTIES (...)` follow, each at most once. The query can be a SELECT,
+  set operation or CTE.
+- File ingestion: `USING OneLake_Files OPTIONS ('format' = 'csv'|'parquet',
+  'path' = 'abfss://...', ...)` with an optional FROM-less `AS SELECT`. Options are
+  limited to the documented CSV/Parquet keys; `mode` is rejected because Fabric
+  manages malformed rows.
+- `REFRESH MATERIALIZED LAKE VIEW name [FULL]`.
+- `ALTER MATERIALIZED LAKE VIEW name RENAME TO new_name`.
+- `DROP MATERIALIZED LAKE VIEW [IF EXISTS] name`.
+- `SHOW MATERIALIZED LAKE VIEWS [IN|FROM schema]` and
+  `SHOW CREATE MATERIALIZED LAKE VIEW name`, which are lazy metadata reads like
+  the other SHOW forms.
+
+```python
+spark.sql("""
+    CREATE OR REPLACE MATERIALIZED LAKE VIEW silver.order_totals
+    (CONSTRAINT positive_amount CHECK (amount > 0) ON MISMATCH DROP)
+    PARTITIONED BY (region)
+    AS SELECT region, order_id, amount FROM bronze.orders
+""")
+spark.sql("REFRESH MATERIALIZED LAKE VIEW silver.order_totals FULL")
+spark.sql("SHOW MATERIALIZED LAKE VIEWS IN silver").show()
+```
+
+Mutations execute eagerly and once, like the lifecycle commands above; an
+unconfirmed outcome is not retried. Names can have up to four parts
+(`workspace.lakehouse.schema.name`). The SQL text is sent unchanged: Fabric performs
+semantic checks, permissions, lineage and refresh, and MLVs require a
+schema-enabled lakehouse. Before creating a view with `REFRESH_HINT`, set
+`spark.conf.set("spark.materialized.lake.views.dv.auto.create.enabled", "true")`.
+For incremental refresh, enable change data feed on source tables with
+`ALTER TABLE ... SET TBLPROPERTIES (delta.enableChangeDataFeed = true)`.
+
+PySpark `@fmlv` decorator definitions are not available: Fabric re-executes their
+defining notebook during lineage refresh. Refresh schedules, execution definitions
+and on-demand lineage runs use the Fabric REST API, not Spark.
 
 ### Analytics and lifecycle example
 

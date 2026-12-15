@@ -63,6 +63,7 @@ def runtime() -> NamespaceSpark:
     ("spark.sql.autoBroadcastJoinThreshold", "-1"),
     ("spark.sql.autoBroadcastJoinThreshold", "10485760"),
     ("spark.sql.session.timeZone", "America/Los_Angeles"),
+    ("spark.materialized.lake.views.dv.auto.create.enabled", "true"),
 ])
 def test_supported_config_round_trip(setup: Any, key: str, value: str) -> None:
     remote = runtime()
@@ -80,6 +81,7 @@ def test_supported_config_round_trip(setup: Any, key: str, value: str) -> None:
     (KEY, "0"), (KEY, "-1"), (KEY, "1.5"), (KEY, str(2**31)),
     ("spark.sql.adaptive.enabled", "yes"),
     ("spark.sql.ansi.enabled", "1"),
+    ("spark.materialized.lake.views.dv.auto.create.enabled", "yes"),
     ("spark.sql.autoBroadcastJoinThreshold", "-2"),
     ("spark.sql.autoBroadcastJoinThreshold", str(2**63)),
     ("spark.sql.session.timeZone", "${zone}"),
@@ -111,6 +113,17 @@ def test_mutability_failure_does_not_apply_updates(setup: Any) -> None:
         with pytest.raises(PySparkException, match="prior operation failed"):
             spark.conf.get(KEY)
     assert remote.conf.changes == []
+
+
+def test_unregistered_fabric_key_skips_only_its_mutability_check(setup: Any) -> None:
+    key = "spark.materialized.lake.views.dv.auto.create.enabled"
+    remote = runtime()
+    remote.conf.modifiable = False
+    with connection(setup, remote, 3) as spark:
+        assert spark.conf.isModifiable(key) is False
+        assert spark.conf.set(key, "true") is None
+        assert spark.conf.get(key) == "true"
+    assert remote.conf.changes == [(key, "true")]
 
 
 def test_applied_update_with_invalid_ack_is_uncertain_not_replayed(setup: Any) -> None:

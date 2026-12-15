@@ -39,6 +39,7 @@ from fabric.spark.livy.connect.errors import (
     UnsupportedOperationError,
 )
 from fabric.spark.livy.connect.lifecycle import compile_lifecycle_sql, compile_view_command
+from fabric.spark.livy.connect.materialized_views import compile_materialized_view_sql
 from fabric.spark.livy.connect.ml import MlHelper, compile_ml_helper, ml_helper_result
 from fabric.spark.livy.connect.query import (
     is_sql_write_candidate,
@@ -320,6 +321,8 @@ class _Service(rpc.SparkConnectServiceServicer):
                         self.default_schema = namespace.database
                 else:
                     lifecycle = compile_lifecycle_sql(query)
+                    if lifecycle is None:
+                        lifecycle = compile_materialized_view_sql(query)
                     if lifecycle is not None:
                         result = self.backend.collect_catalog(CatalogPlan(
                             lifecycle.statements, lifecycle.result,

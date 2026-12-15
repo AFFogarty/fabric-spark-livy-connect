@@ -84,7 +84,8 @@ class _ShowParser:
         raise UnsupportedOperationError(
             "Unsupported SHOW syntax. Supported metadata: CATALOGS, SCHEMAS, DATABASES, "
             "NAMESPACES, TABLES, "
-            "VIEWS, COLUMNS, CREATE TABLE, TBLPROPERTIES, PARTITIONS, FUNCTIONS, "
+            "VIEWS, MATERIALIZED LAKE VIEWS, COLUMNS, CREATE TABLE, "
+            "CREATE MATERIALIZED LAKE VIEW, TBLPROPERTIES, PARTITIONS, FUNCTIONS, "
             "and TABLE EXTENDED."
         )
 
@@ -189,11 +190,20 @@ class _ShowParser:
             self.require("IN", "FROM")
             self.identifier()
             self.namespace()
+        elif self.take("MATERIALIZED"):
+            self.require("LAKE")
+            self.require("VIEWS")
+            self.namespace()
         elif self.take("CREATE"):
-            self.require("TABLE")
-            self.identifier()
-            if self.take("AS"):
-                self.require("SERDE")
+            if self.take("MATERIALIZED"):
+                self.require("LAKE")
+                self.require("VIEW")
+                self.identifier()
+            else:
+                self.require("TABLE")
+                self.identifier()
+                if self.take("AS"):
+                    self.require("SERDE")
         elif self.take("TBLPROPERTIES"):
             self.identifier()
             if self.take("("):

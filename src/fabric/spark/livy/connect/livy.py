@@ -429,7 +429,7 @@ class LivyClient:
         )
 
     def update_configs(self, items: tuple[tuple[str, str | None], ...]) -> None:
-        from .runtime_config import validate_config_updates
+        from .runtime_config import UNREGISTERED_SQL_CONFIG_KEYS, validate_config_updates
 
         validate_config_updates(items)
 
@@ -442,8 +442,9 @@ class LivyClient:
                 None, ["text = '{}'"], nonce, "CONFIG_WRITE",
                 statements=(
                     f"_updates = {items!r}",
+                    f"_unregistered = {tuple(sorted(UNREGISTERED_SQL_CONFIG_KEYS))!r}",
                     "for key, value in _updates:\n"
-                    "    if not spark.conf.isModifiable(key):\n"
+                    "    if key not in _unregistered and not spark.conf.isModifiable(key):\n"
                     "        raise ValueError('Spark SQL setting is not modifiable')",
                     "for key, value in _updates:\n"
                     "    if value is None:\n"
