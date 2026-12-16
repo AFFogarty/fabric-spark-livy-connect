@@ -364,19 +364,37 @@ def test_sql_executes_once_not_on_result_actions(setup: Any, query: str) -> None
     assert remote.calls.count(("sql", query)) == 1
 
 
-@pytest.mark.parametrize("query", [
+GRAMMAR_REJECTED = [
     "CREATE MATERIALIZED LAKE VIEW v",
     "REFRESH MATERIALIZED LAKE VIEW v INCREMENTAL",
     "DROP MATERIALIZED LAKE VIEW v CASCADE",
-])
-def test_rejected_sql_fails_before_livy_with_specific_error(setup: Any, query: str) -> None:
+    "CREATE MATERIALIZED LAKE VIEW v SCHEDULE EVERY 5 MINUTES AS SELECT 1 AS a",
+    "CREATE MATERIALIZED LAKE VIEW v USING OneLake_Files "
+    f"OPTIONS ('format'='csv', 'path'='{FILES}/o/', 'mode'='PERMISSIVE')",
+]
+
+
+@pytest.mark.parametrize("query", GRAMMAR_REJECTED)
+def test_strict_default_rejects_before_livy_with_specific_error(setup: Any, query: str) -> None:
+    assert setup.config.sql_passthrough is False
     bridge = LocalBridge(setup.client, setup.config)
     spark = SparkSession(bridge.connection)
     try:
-        with pytest.raises(PySparkException, match="materialized lake view") as error:
+        with pytest.raises(PySparkException, match="materialized lake view|OneLake_Files"):
             spark.sql(query)
-        assert "Only one INSERT" not in str(error.value)
         assert setup.transport.calls == []
     finally:
         spark.stop()
         bridge.close()
+
+
+@pytest.mark.parametrize("query", GRAMMAR_REJECTED)
+def test_grammar_rejections_pass_through_once_when_enabled(setup: Any, query: str) -> None:
+    # With the opt-in, undocumented or newer MLV syntax is left for Fabric to judge.
+    remote = MaterializedViewSpark()
+    with connection(setup, remote, 5, sql_passthrough=True) as spark:
+        result = spark.sql(query)
+        assert remote.calls.count(("sql", query)) == 1
+        assert result.collect() == []
+        assert result.collect() == []
+    assert remote.calls.count(("sql", query)) == 1

@@ -76,6 +76,9 @@ def test_request_roundtrip_preserves_types_and_all_options() -> None:
     assert process._decode_request(process._request(config(), options(), None)) == (
         config(), options(), None,
     )
+    enabled = FabricConfig(WORKSPACE, LAKEHOUSE, livy_client="custom", sql_passthrough=True)
+    decoded = process._decode_request(process._request(enabled, options(), None))
+    assert decoded[0].sql_passthrough is True
 
 
 @pytest.mark.parametrize("tag", [None, "  Keep Case \t", "\u00e9" * 128])
@@ -138,6 +141,7 @@ def test_ipc_size_limits() -> None:
     ("config", "livy_client", None), ("config", "livy_client", True),
     ("config", "livy_client", "auto"),
     ("config", "session_tag", False),
+    ("config", "sql_passthrough", 1), ("config", "sql_passthrough", "true"),
     ("credentials", "send_certificate_chain", 1), ("credentials", "access_token", 12),
     ("credentials", "authentication", None),
 ])

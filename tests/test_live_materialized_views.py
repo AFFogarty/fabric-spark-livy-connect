@@ -60,7 +60,9 @@ class ViewTarget:
 
 
 @pytest.fixture
-def target() -> Iterator[ViewTarget]:
+def target(request: pytest.FixtureRequest) -> Iterator[ViewTarget]:
+    # Indirect parametrization can pass session options such as sql_passthrough.
+    options: dict[str, Any] = getattr(request, "param", {})
     settings = dotenv_values(Path(__file__).resolve().parents[1] / ".env")
 
     def setting(key: str) -> str | None:
@@ -81,7 +83,7 @@ def target() -> Iterator[ViewTarget]:
             livy_client=config.livy_client,
             workspace_id=workspace, lakehouse_id=lakehouse,
             environment_id=config.environment_id, authentication="azure-cli",
-            livy_session_reuse=config.livy_session_reuse,
+            livy_session_reuse=config.livy_session_reuse, **options,
         ) as spark:
             resource = ViewTarget(spark)
             yield resource
@@ -254,7 +256,7 @@ def test_live_file_ingesting_views(target: ViewTarget) -> None:
     assert rows(spark, f"SELECT region, orders, total FROM {by_region}") == [("east", 2, 150.0)]
 
 
-def test_live_undocumented_syntax_is_rejected_locally(target: ViewTarget) -> None:
+def test_live_strict_default_rejects_undocumented_syntax_locally(target: ViewTarget) -> None:
     spark, never_created = target.spark, target.view()
     with pytest.raises(PySparkException, match="OneLake_Files option"):
         spark.sql(
@@ -265,3 +267,19 @@ def test_live_undocumented_syntax_is_rejected_locally(target: ViewTarget) -> Non
         spark.sql(f"REFRESH MATERIALIZED LAKE VIEW {never_created} INCREMENTAL").collect()
     assert rows(spark, "SELECT 1 AS usable") == [(1,)]
     assert leaf(never_created) not in listed(spark)
+
+
+@pytest.mark.parametrize("target", [{"sql_passthrough": True}], indirect=True)
+def test_live_opt_in_passthrough_lets_fabric_judge_unrecognized_syntax(
+    target: ViewTarget,
+) -> None:
+    spark, never_created = target.spark, target.view()
+    assert leaf(never_created) not in listed(spark)
+    # Denied families stay local even with the opt-in, and the client stays usable.
+    with pytest.raises(PySparkException, match="pass-through does not run"):
+        spark.sql("SET spark.sql.shuffle.partitions=7").collect()
+    assert rows(spark, "SELECT 1 AS usable") == [(1,)]
+    # The grammar does not recognize INCREMENTAL; Fabric, not the connector, rejects it.
+    with pytest.raises(PySparkException, match="remote Spark") as caught:
+        spark.sql(f"REFRESH MATERIALIZED LAKE VIEW {never_created} INCREMENTAL").collect()
+    assert "materialized lake view SQL" not in str(caught.value)

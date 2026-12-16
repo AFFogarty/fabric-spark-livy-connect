@@ -30,12 +30,15 @@ class FabricConfig:
     allow_python_udfs: bool = False
     max_python_udf_bytes: int = 262_144
     livy_client: str = "sdk"
+    sql_passthrough: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.livy_client, str) or self.livy_client not in {"custom", "sdk"}:
             raise ValueError("livy_client must be 'custom' or 'sdk'.")
         if type(self.allow_python_udfs) is not bool:
             raise ValueError("allow_python_udfs must be boolean.")
+        if type(self.sql_passthrough) is not bool:
+            raise ValueError("sql_passthrough must be boolean.")
         for name, maximum in (
             ("max_remote_objects", 4096), ("max_remote_plan_bytes", 16_777_216),
             ("max_python_udf_bytes", 16_777_216),
