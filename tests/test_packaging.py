@@ -56,7 +56,7 @@ def test_every_package_module_imports_under_the_new_namespace() -> None:
     package = import_module("fabric.spark.livy.connect")
     assert package.__file__ is not None
     modules = sorted(Path(package.__file__).parent.glob("*.py"))
-    assert len(modules) == 23
+    assert len(modules) == 24
     for module in modules:
         if module.stem != "__init__":
             assert import_module(f"fabric.spark.livy.connect.{module.stem}") is not None

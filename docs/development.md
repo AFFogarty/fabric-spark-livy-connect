@@ -13,15 +13,22 @@ needed to run the examples.
 .\.venv\Scripts\python.exe -m pip install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,sdk]"
 $env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
-.\.venv\Scripts\python.exe -m pytest tests -q --ignore=tests\test_live_batch_analytics.py --ignore=tests\test_live_hc.py --ignore=tests\test_live_writes.py --ignore=tests\test_live_advanced.py
+.\.venv\Scripts\python.exe -m pytest tests -q --ignore=tests\test_live_batch_analytics.py --ignore=tests\test_live_hc.py --ignore=tests\test_live_writes.py --ignore=tests\test_live_advanced.py --ignore=tests\test_live_materialized_views.py
 .\.venv\Scripts\python.exe -m ruff check src tests examples tools
-.\.venv\Scripts\python.exe -m mypy src\fabric\spark\livy\connect tools\log_dashboard.py examples\high_concurrency_extended.py examples\catalog_discovery.py examples\milestone1_analytics.py examples\milestone2_3_analytics.py examples\stateless_ml.py
+.\.venv\Scripts\python.exe -m mypy src\fabric\spark\livy\connect tools\log_dashboard.py examples\high_concurrency_extended.py examples\catalog_discovery.py examples\milestone1_analytics.py examples\milestone2_3_analytics.py examples\stateless_ml.py examples\materialized_lake_views_validation.py
 .\.venv\Scripts\python.exe -m build
 ```
 
 ### Current validation
 
-**Latest recorded qualification, December 12, 2026:** the complete offline suite
+The `1.0.1.dev2` candidate adds Fabric materialized lake views, Delta history and
+version restore, partition overwrite mode, and recovery after confirmed read-result
+limit rejections. Promotion requires fresh installed-wheel SDK/custom qualification,
+the full hosted matrix, and separately authorized live validation. Results for the
+exact candidate belong in its review record; the earlier results below do not
+qualify these changes. The Microsoft Livy SDK remains `0.1.0.dev2`.
+
+**Earlier recorded qualification, December 12, 2026:** the complete offline suite
 passed **3,868 tests** with SDK-required collection on Windows/Python **3.13.17**.
 All four live modules were excluded, not counted as skipped. Ruff passed and
 mypy found no issues in the **23 source modules**. Eleven upstream pandas
@@ -103,8 +110,13 @@ Fabric availability, authentication, compute packing, or throughput.
 Live tests require a repository checkout, development dependencies, an authorized
 Azure CLI login, and target settings in the environment or root `.env`.
 **They consume Fabric capacity.** Write tests create disposable tables, views,
-and files. Advanced tests also write a durable checkpoint beneath a UUID-named
-directory in the lakehouse's `Files` area. Use a dedicated test target with
+and files. The write suite also validates generated
+read-limit rejection/recovery, Delta history/version restore, and dynamic/static
+partition overwrite, using only its own UUID-named tables. Advanced tests write a
+durable checkpoint beneath a UUID-named
+directory in the lakehouse's `Files` area. Materialized lake view tests create
+disposable source tables and views in the `dbo` schema and files under `Files`;
+they require a schema-enabled lakehouse. Use a dedicated test target with
 appropriate permissions, not a production workload.
 
 The fixtures default to SDK mode, matching the public constructor. To select a
@@ -120,8 +132,9 @@ $env:FABRIC_CONNECT_LIVE_HC_TESTS = "1"
 $env:FABRIC_CONNECT_LIVE_WRITE_TESTS = "1"
 $env:FABRIC_CONNECT_LIVE_ADVANCED_TESTS = "1"
 $env:FABRIC_CONNECT_LIVE_ADVANCED_HC_TESTS = "1"
+$env:FABRIC_CONNECT_LIVE_MLV_TESTS = "1"
 $env:FABRIC_CONNECT_LIVE_LIVY_CLIENT = "sdk"
-.\.venv\Scripts\python.exe -m pytest tests\test_live_batch_analytics.py tests\test_live_hc.py tests\test_live_writes.py tests\test_live_advanced.py -q -x
+.\.venv\Scripts\python.exe -m pytest tests\test_live_batch_analytics.py tests\test_live_hc.py tests\test_live_writes.py tests\test_live_advanced.py tests\test_live_materialized_views.py -q -x
 ```
 
 Fixtures attempt to remove their exact generated resources and surface cleanup

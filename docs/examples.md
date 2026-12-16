@@ -30,6 +30,33 @@ trusted-answer benchmark datasets; see [qualification scope](development.md#curr
 | [customer_analysis.py](../examples/customer_analysis.py) | Five-row SQL preview of `sf1.store_sales`, followed by its customer summary |
 | [customer_summary_pyspark.py](../examples/customer_summary_pyspark.py) | Equivalent DataFrame query against the same table |
 | [batch_writes.py](../examples/batch_writes.py) | Small local Delta write; requires `--table <schema.table>`, defaults to error-if-exists |
+| [materialized_lake_views.py](../examples/materialized_lake_views.py) | Create a grouped materialized lake view if absent, refresh it, and show its definition and rows; requires plain-identifier `--source`, `--view`, `--key` (quoted in SQL) and a schema-enabled lakehouse |
+| [materialized_lake_views_validation.py](../examples/materialized_lake_views_validation.py) | Self-contained generated-data MLV validation: initial aggregation, refresh after inserts, full refresh after an update, metadata and verified cleanup; requires `--allow-writes` |
+
+### Validate materialized lake views with generated data
+
+Use a dedicated **schema-enabled** lakehouse with an MLV-capable Fabric runtime,
+the installed wheel pair, Azure CLI authentication, and Fabric IDs in the root
+`.env`. This example consumes Fabric capacity and creates a five-row Delta source
+and a materialized lake view under UUID-named `dbo` objects. It never uses an
+existing business table.
+
+```powershell
+.\.venv\Scripts\python.exe examples\materialized_lake_views_validation.py --allow-writes
+# Explicit custom-client fallback, as a separate validation run:
+.\.venv\Scripts\python.exe examples\materialized_lake_views_validation.py --allow-writes --livy-client custom
+```
+
+The default backend is SDK. Importing the module, requesting `--help`, or omitting
+`--allow-writes` does not start a session. The example verifies exact aggregate
+rows before and after each refresh, prints the generated object names and view
+definition, and uses a fresh owned session for cleanup even after a workload
+failure. Existing-name collisions are refused before any mutation. Both sessions
+disable warm reuse. Success is printed only after generated-object removal and
+session closure; cleanup failures propagate, retaining any original exception
+as context. Use the printed exact names for follow-up if cleanup fails.
+
+### Other example behavior
 
 The two customer-summary modules create their session on import, but execute the
 query only through `main()`. If imported without calling `main()`, close

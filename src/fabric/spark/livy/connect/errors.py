@@ -51,6 +51,10 @@ class FabricResultError(FabricLivyError):
     """A display payload is incomplete, malformed, or exceeds the allowed size."""
 
 
+class FabricResultLimitError(FabricResultError):
+    """A complete remote statement explicitly rejected its bounded result."""
+
+
 class FabricPythonError(FabricLivyError):
     """An allowlisted remote Python compatibility or registration failure."""
 

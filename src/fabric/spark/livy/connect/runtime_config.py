@@ -8,6 +8,15 @@ MUTABLE_SQL_CONFIG_KEYS = frozenset({
     "spark.sql.autoBroadcastJoinThreshold",
     "spark.sql.session.timeZone",
     "spark.sql.ansi.enabled",
+    "spark.sql.sources.partitionOverwriteMode",
+    # Fabric requires this before creating a materialized lake view with REFRESH_HINT.
+    "spark.materialized.lake.views.dv.auto.create.enabled",
+})
+# Fabric reads these session keys without registering them in SQLConf, so Spark's
+# isModifiable() reports False even though spark.conf.set() is the documented usage.
+# Values are still validated locally; Spark still rejects static or core settings.
+UNREGISTERED_SQL_CONFIG_KEYS = frozenset({
+    "spark.materialized.lake.views.dv.auto.create.enabled",
 })
 
 
@@ -30,6 +39,11 @@ def validate_config_updates(items: tuple[tuple[str, str | None], ...]) -> None:
             raise UnsupportedOperationError("SQL configuration values must be non-empty strings.")
         if key.endswith(".enabled") and value.lower() not in {"true", "false"}:
             raise UnsupportedOperationError("Boolean SQL settings require true or false.")
+        if (
+            key == "spark.sql.sources.partitionOverwriteMode"
+            and value.lower() not in {"static", "dynamic"}
+        ):
+            raise UnsupportedOperationError("Partition overwrite mode requires static or dynamic.")
         if key in {"spark.sql.shuffle.partitions", "spark.sql.autoBroadcastJoinThreshold"}:
             try:
                 number = int(value)

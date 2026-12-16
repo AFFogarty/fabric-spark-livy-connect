@@ -58,6 +58,14 @@ last cleanup message explains why the workload failed.
   nonterminal/truncated errors, and uncertain outcomes. These failures still
   require closing the client. A session recovered from an analysis failure is
   deleted on close rather than published for warm reuse.
+- **Typed result exceeds `max_result_rows` or `max_result_bytes`:** a complete,
+  recognized remote size-limit rejection from a read returns no partial result
+  and leaves the same client usable. Request fewer rows/columns or a smaller
+  result explicitly; the rejected operation is never replayed automatically.
+  This does not apply to malformed/truncated responses, transport failures,
+  arbitrary remote errors, cleanup failures or write-result overflows. A write
+  may already have changed data; an unconfirmed write result still blocks the
+  client and requires checking the destination before any retry.
 - **No printed output yet:** startup, session-lease waits, and remote statement
   polling can precede the first result. A `livy_statement_prepared` log event
   does not prove acceptance or completion. Check Fabric state and the complete

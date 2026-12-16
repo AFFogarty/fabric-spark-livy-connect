@@ -226,14 +226,17 @@ def test_database_pattern_and_metadata_are_not_normalized(setup: Any) -> None:
 @pytest.mark.parametrize("kind", ["list_databases", "list_tables"])
 def test_row_overflow_is_explicit_before_dataframe_creation(setup: Any, kind: str) -> None:
     remote = RemoteSpark([DATABASE] * 3, TABLES)
-    with connected(setup, remote, max_result_rows=2) as spark:
+    with connected(setup, remote, max_result_rows=2, config_reads=1) as spark:
         method = (
             spark.catalog.listDatabases if kind == "list_databases" else spark.catalog.listTables
         )
         with pytest.raises(PySparkException, match="exceeds max_result_rows"):
             method()
         assert not remote.frames
-        assert setup.client._failed
+        assert not setup.client._failed
+        remote.databases = [DATABASE]
+        assert spark.catalog.listDatabases() == [DATABASE]
+        assert not setup.client._uncertain
 
 
 def test_row_limit_boundary_is_accepted(setup: Any) -> None:

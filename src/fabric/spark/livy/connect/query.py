@@ -52,7 +52,7 @@ def validate_read_query(query: str) -> None:
         ):
             raise UnsupportedOperationError(
                 "Unsupported SQL command. Supported reads are SELECT, SHOW metadata, "
-                "and DESCRIBE TABLE."
+                "and DESCRIBE TABLE/HISTORY."
             )
         validate_query(query)
         return
@@ -84,7 +84,8 @@ class _ShowParser:
         raise UnsupportedOperationError(
             "Unsupported SHOW syntax. Supported metadata: CATALOGS, SCHEMAS, DATABASES, "
             "NAMESPACES, TABLES, "
-            "VIEWS, COLUMNS, CREATE TABLE, TBLPROPERTIES, PARTITIONS, FUNCTIONS, "
+            "VIEWS, MATERIALIZED LAKE VIEWS, COLUMNS, CREATE TABLE, "
+            "CREATE MATERIALIZED LAKE VIEW, TBLPROPERTIES, PARTITIONS, FUNCTIONS, "
             "and TABLE EXTENDED."
         )
 
@@ -189,11 +190,20 @@ class _ShowParser:
             self.require("IN", "FROM")
             self.identifier()
             self.namespace()
+        elif self.take("MATERIALIZED"):
+            self.require("LAKE")
+            self.require("VIEWS")
+            self.namespace()
         elif self.take("CREATE"):
-            self.require("TABLE")
-            self.identifier()
-            if self.take("AS"):
-                self.require("SERDE")
+            if self.take("MATERIALIZED"):
+                self.require("LAKE")
+                self.require("VIEW")
+                self.identifier()
+            else:
+                self.require("TABLE")
+                self.identifier()
+                if self.take("AS"):
+                    self.require("SERDE")
         elif self.take("TBLPROPERTIES"):
             self.identifier()
             if self.take("("):
@@ -223,16 +233,30 @@ class _ShowParser:
 
 
 class _DescribeParser(_ShowParser):
-    """Basic table description only; preserve Spark's native metadata result."""
+    """Bounded table/history descriptions, preserving Spark's metadata result."""
 
     def fail(self) -> None:
         raise UnsupportedOperationError(
             "Unsupported DESCRIBE syntax. Use DESCRIBE [TABLE] table_name or "
-            "DESC [TABLE] table_name. Modifiers, column/partition descriptions "
+            "DESC [TABLE] table_name, or DESCRIBE HISTORY table_name [LIMIT n]. "
+            "Modifiers, column/partition descriptions "
             "and other DESCRIBE command families are unsupported."
         )
 
     def validate(self) -> None:
+        if self.take("HISTORY"):
+            self.identifier()
+            if self.take("LIMIT"):
+                if self.index >= len(self.tokens):
+                    self.fail()
+                token = self.tokens[self.index]
+                raw = self.source[token.start:token.end + 1]
+                if not re.fullmatch(r"[0-9]{1,10}", raw) or int(raw) > 2**31 - 1:
+                    self.fail()
+                self.index += 1
+            if self.index != len(self.tokens):
+                self.fail()
+            return
         self.take("TABLE")
         if self.take(
             "EXTENDED", "FORMATTED", "FUNCTION", "DATABASE", "SCHEMA", "NAMESPACE", "QUERY",
