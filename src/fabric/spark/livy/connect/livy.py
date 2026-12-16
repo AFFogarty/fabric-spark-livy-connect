@@ -35,6 +35,7 @@ from .errors import (
     FabricResultError,
     FabricResultLimitError,
     FabricSparkError,
+    FabricStreamingQueryError,
     FabricTimeoutError,
     FabricUnknownOutcomeError,
     UnsupportedOperationError,
@@ -44,6 +45,19 @@ from .python_execution import PYTHON_CONTROLLED_ERRORS
 from .remote_state import RemoteObject
 from .results import DataFrameResult, decode_dataframe_result, load_json, parse_schema
 from .session_reuse import SessionLease, reuse_key
+from .streaming import (
+    MAX_STREAM_RUNS,
+    STREAM_HELPERS,
+    STREAMING_PYTHON_ERRORS,
+    STREAMING_REJECTIONS,
+    STREAMING_START_REJECTED,
+    CompiledStreamStart,
+    StreamCommand,
+    command_body,
+    condition,
+    exception_name,
+    validate_result,
+)
 from .writes import CompiledWrite, validate_sql_write
 
 if TYPE_CHECKING:
@@ -173,6 +187,8 @@ class LivyClient:
         self._owned_objects: dict[str, RemoteObject] = {}
         self._state_touched = False
         self._owned_functions: set[str] = set()
+        self._stream_session = False
+        self._stream_runs: set[tuple[str, str]] = set()
         # Statement responses may echo source as well as base64-encoded output.
         self._response_limit = (
             6 * max(
@@ -317,6 +333,220 @@ class LivyClient:
                 text, nonce, "ML_HELPER", self._config.max_result_bytes,
             ),
         )
+
+    def _streaming_guard(self) -> None:
+        if not self._config.allow_streaming:
+            raise UnsupportedOperationError("Structured Streaming requires allow_streaming=True.")
+        if self._config.high_concurrency:
+            raise UnsupportedOperationError(
+                "Structured Streaming is unsupported in high-concurrency sessions."
+            )
+
+    def start_stream(self, plan: CompiledStreamStart) -> tuple[str, str, str | None]:
+        """Start one finite-trigger query once; an unconfirmed start is never retried."""
+        if not isinstance(plan, CompiledStreamStart):
+            raise ValueError("Expected a compiled streaming start.")
+        self._streaming_guard()
+        markers = tuple(sorted({
+            *PYTHON_CONTROLLED_ERRORS, *STREAMING_PYTHON_ERRORS, *STREAMING_REJECTIONS,
+        }))
+        body = [
+            "def _fabric_prepare():",
+            f"    if len(_streams) >= {MAX_STREAM_RUNS}:",
+            "        raise ValueError('Fabric streaming query limit reached')",
+        ]
+        if plan.query_name is not None:
+            body.extend([
+                f"    if any(_active.name == {plan.query_name!r}",
+                "           for _active in spark.streams.active):",
+                "        raise ValueError('Fabric streaming query name is active')",
+            ])
+        if self._default_schema is not None:
+            body.append(f"    spark.catalog.setCurrentDatabase({self._default_schema!r})")
+        body.append("    from pyspark.sql import functions as _f")
+        body.extend(
+            f"    {line}" for statement in plan.statements for line in statement.splitlines()
+        )
+        body.extend([
+            "    return _writer",
+            "try:",
+            "    _writer = _fabric_prepare()",
+            "except Exception as _error:",
+            f"    _result = _fabric_rejection(_error, {markers!r})",
+            "else:",
+            "    from pyspark.errors import (",
+            "        AnalysisException as _FabricAnalysisException,",
+            "        IllegalArgumentException as _FabricIllegalArgumentException,",
+            "    )",
+            "    try:",
+            f"        _query = {plan.start}",
+            "    except (_FabricAnalysisException, _FabricIllegalArgumentException) as _error:",
+            # Spark raises these synchronously, before it registers or starts the run.
+            "        _result = dict(",
+            f"            _fabric_rejection(_error, ()), marker={STREAMING_START_REJECTED!r},",
+            "        )",
+            "    else:",
+            "        _key = (str(_query.id), str(_query.runId))",
+            "        _streams[_key] = _query",
+            "        _result = {'ok': True, 'id': _key[0], 'run_id': _key[1], 'name': _query.name}",
+        ])
+
+        def build(nonce: str) -> str:
+            # A started query outlives this statement; never offer the session for reuse.
+            self._state_touched = True
+            self._stream_session = True
+            return self._stream_code(body, nonce)
+
+        result = self._execute(
+            build,
+            lambda text, nonce: validate_result(
+                "start", self._stream_decode(text, nonce), query_name=plan.query_name,
+            ),
+            write=True,
+        )
+        if result["ok"]:
+            self._stream_runs.add((result["id"], result["run_id"]))
+            return result["id"], result["run_id"], result["name"]
+        raise self._stream_rejection(result)
+
+    @staticmethod
+    def _stream_rejection(result: dict[str, Any]) -> FabricSparkError:
+        """Translate a typed rejection; no query run was started or registered."""
+        marker = result["marker"]
+        if marker == STREAMING_START_REJECTED:
+            kind = exception_name(result["error"]) or "Exception"
+            found = condition(result["condition"])
+            tag = f" [{found}]" if found else ""
+            return FabricRemoteError(
+                f"The streaming query was not started; Spark rejected it at start "
+                f"({kind}){tag}. Check the output mode, aggregation, watermark and query "
+                "name against the plan; a toTable target may already have been created. "
+                "See the Fabric Spark driver logs for full diagnostics."
+            )
+        if marker in PYTHON_CONTROLLED_ERRORS:
+            return FabricPythonError(
+                f"{PYTHON_CONTROLLED_ERRORS[marker]} No streaming query was started."
+            )
+        if marker in STREAMING_PYTHON_ERRORS:
+            return FabricPythonError(STREAMING_PYTHON_ERRORS[marker])
+        if marker in STREAMING_REJECTIONS:
+            return FabricRemoteError(
+                f"The streaming query was not started. {STREAMING_REJECTIONS[marker]}"
+            )
+        state = condition(result["condition"])
+        name = exception_name(result["error"])
+        if state in _ANALYSIS_ERRORS:
+            return FabricRemoteAnalysisError(
+                state, f"{_ANALYSIS_ERRORS[state]} The streaming query was not started.",
+                terminal=True,
+            )
+        detail = f" ({name})" if name in _REMOTE_ERROR_SUMMARIES else ""
+        summary = f" {_REMOTE_ERROR_SUMMARIES[name]}" if name in _REMOTE_ERROR_SUMMARIES else ""
+        tag = f" [{state}]" if state else ""
+        return FabricRemoteError(
+            f"The streaming query was not started; remote preparation failed{detail}{tag}."
+            f"{summary} See the Fabric Spark driver logs for full diagnostics."
+        )
+
+    def stream_command(self, command: StreamCommand) -> dict[str, Any]:
+        """Run one owned query/manager control statement; query failures are typed data."""
+        if not isinstance(command, StreamCommand):
+            raise ValueError("Expected a validated streaming command.")
+        self._streaming_guard()
+        if command.query is not None and command.query not in self._stream_runs:
+            raise UnsupportedOperationError("Unknown streaming query handle for this session.")
+        body = command_body(command, self._config.max_result_bytes)
+        result = self._execute(
+            lambda nonce: self._stream_code(body, nonce),
+            lambda text, nonce: validate_result(
+                command.operation, self._stream_decode(text, nonce),
+            ),
+        )
+        # Translated outside _execute: query failures never poison this client.
+        if result["ok"]:
+            if "queries" in result:
+                result["queries"] = [
+                    item for item in result["queries"]
+                    if (item[0], item[1]) in self._stream_runs
+                ]
+            if result.get("failed"):
+                result["error_class"] = condition(result["error_class"])
+                result["cause"] = condition(result["cause"])
+            return result
+        if result.get("failed"):
+            raise FabricStreamingQueryError(
+                condition(result["error_class"]), condition(result["cause"]),
+            )
+        if result.get("too_large"):
+            raise FabricResultError(
+                "The streaming result exceeds max_result_bytes; no result was returned."
+            )
+        raise FabricResultError("The owned streaming query is not registered remotely.")
+
+    def _stream_code(self, body: list[str], nonce: str) -> str:
+        """Wrap streaming statements; one write keeps the result envelope contiguous."""
+        lines = [
+            "def _fabric_operation():",
+            "    import base64",
+            "    import json",
+            "    import sys",
+            "    from pyspark.errors import (",
+            "        StreamingQueryException as _FabricStreamingQueryException,",
+            "    )",
+            "    _streams = globals().setdefault('_fabric_streams', {})",
+        ]
+        lines.extend(
+            f"    {line}" for statement in (*STREAM_HELPERS, *body)
+            for line in statement.splitlines()
+        )
+        lines.extend([
+            "    data = json.dumps(_result, separators=(',', ':')).encode('utf-8')",
+            f"    if len(data) > {self._config.max_result_bytes}:",
+            "        raise ValueError('Fabric result exceeds the configured byte limit')",
+            "    sys.stdout.write(",
+            f"        'FABRIC_STREAM_BEGIN_{nonce}\\n' + base64.b64encode(data).decode('ascii')",
+            f"        + '\\nFABRIC_STREAM_END_{nonce}\\n'",
+            "    )",
+            "    sys.stdout.flush()",
+            "_fabric_operation()",
+            "del _fabric_operation",
+        ])
+        return "\n".join(lines)
+
+    def _stream_decode(self, text: Any, nonce: str) -> Any:
+        """Extract one nonce envelope; concurrent callback output may surround it."""
+        if not isinstance(text, str):
+            raise FabricResultError("The remote streaming payload is not text.")
+        begin, end = f"FABRIC_STREAM_BEGIN_{nonce}\n", f"\nFABRIC_STREAM_END_{nonce}"
+        if text.count(begin) != 1 or text.count(end) != 1:
+            raise FabricResultError("The remote streaming envelope is incomplete or invalid.")
+        start, stop = text.index(begin) + len(begin), text.index(end)
+        if stop < start or text[stop + len(end):stop + len(end) + 1] not in {"", "\n"}:
+            raise FabricResultError("The remote streaming envelope is incomplete or invalid.")
+        return load_json(self._decode(
+            begin + text[start:stop] + end, nonce, "STREAM", self._config.max_result_bytes,
+        ))
+
+    def _stop_owned_streams(self) -> None:
+        """Stop owned active runs in-band; only called on a healthy, idle client."""
+        path = f"/sessions/{self._session_id}"
+        nonce = uuid4().hex
+        code = self._stream_code(
+            command_body(StreamCommand("stop_all"), self._config.max_result_bytes), nonce,
+        )
+        deadline = time.monotonic() + self._config.request_timeout
+        response = self._request(
+            "POST", f"{path}/statements", deadline, {"kind": "pyspark", "code": code}, cleanup=True,
+        )
+        statement_id = self._identifier(response.get("id"))
+        result = self._wait_statement(
+            f"{path}/statements/{statement_id}", deadline, nonce,
+            lambda text, nonce: validate_result("stop_all", self._stream_decode(text, nonce)),
+            cleanup=True,
+        )
+        if result != {"ok": True}:
+            raise FabricResultError("Owned streaming query shutdown was not acknowledged.")
+        self._stream_runs.clear()
 
     def parse_ddl(self, ddl: str) -> DataType:
         if not isinstance(ddl, str) or not ddl.strip() or len(ddl.encode("utf-8")) > 256_000:
@@ -871,6 +1101,15 @@ class LivyClient:
             self._closed = True
             try:
                 cleanup_error: FabricSparkError | None = None
+                if (
+                    self._stream_runs and self._session_id is not None
+                    and not self._failed and not self._uncertain
+                ):
+                    try:
+                        self._stop_owned_streams()
+                    except FabricSparkError:
+                        # Session deletion below still stops every query left running.
+                        self._failed = True
                 try:
                     self._cleanup_owned()
                 except FabricSparkError as error:
@@ -955,9 +1194,12 @@ class LivyClient:
                 time.monotonic() + self._config.request_timeout, cleanup=True,
             )
         except FabricSparkError as error:
+            owned = (
+                f" {self._session_id} and its streaming queries" if self._stream_session else ""
+            )
             raise FabricLivyError(
                 f"Livy cleanup could not be confirmed ({error}); "
-                "the owned session may remain active."
+                f"the owned session{owned} may remain active."
             ) from error
 
     def _validate_show(self, query: str, n: int, truncate: int, vertical: bool) -> None:

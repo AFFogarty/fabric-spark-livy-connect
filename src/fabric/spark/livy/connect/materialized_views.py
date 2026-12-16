@@ -29,7 +29,7 @@ from sqlglot.tokens import TokenType
 from fabric.spark.livy.connect.dataframe import DataFramePreview
 from fabric.spark.livy.connect.errors import UnsupportedOperationError
 from fabric.spark.livy.connect.lifecycle import _MAX_ITEMS, _MAX_SQL_BYTES, _SPACE, _LifecycleParser
-from fabric.spark.livy.connect.query import validate_query
+from fabric.spark.livy.connect.query import reject_stream_relations, validate_query
 
 # Claim every MATERIALIZED statement so malformed MLV SQL gets an MLV-specific error.
 _PREFIX = re.compile(
@@ -78,6 +78,8 @@ def compile_materialized_view_sql(query: str) -> DataFramePreview | None:
 def _validate_body(text: str) -> None:
     """One query (SELECT, set operation or subquery) with no nested command or write."""
     try:
+        tokens = sqlglot.Dialect.get_or_raise("spark").tokenize(text)
+        reject_stream_relations(tokens)
         statements = sqlglot.parse(text, read="spark", error_level=ErrorLevel.RAISE)
     except (SqlglotError, RecursionError):
         raise UnsupportedOperationError(
@@ -90,6 +92,7 @@ def _validate_body(text: str) -> None:
         for node in statements[0].walk()
     ):
         raise UnsupportedOperationError("Commands and writes are not supported inside the query.")
+    reject_stream_relations([], statements[0])
 
 
 class _MaterializedViewParser(_LifecycleParser):

@@ -15,10 +15,12 @@ Security-sensitive statement families stay rejected even when enabled: settings
 changes (``SET``/``RESET``, which would bypass the session-settings allowlist),
 cache control, ``ADD JAR|FILE|ARCHIVE``, class-based ``CREATE FUNCTION``, and the
 dynamic or compound forms that could wrap them (``EXECUTE IMMEDIATE``,
-``BEGIN ... END`` and multiple statements). The checks read sqlglot tokens, whose
-comment rules differ from Spark's lexer (nested ``/*+`` and ``--`` continued by a
-backslash-newline), so pass-through text containing ``--`` or ``/*`` is rejected
-outright rather than trusting either side's comment handling.
+``BEGIN ... END`` and multiple statements). Any unquoted ``STREAM`` that could
+begin a stream relation is refused too, wherever it appears, so streaming stays
+behind ``allow_streaming`` and ``spark.readStream``. The checks read sqlglot
+tokens, whose comment rules differ from Spark's lexer (nested ``/*+`` and ``--``
+continued by a backslash-newline), so pass-through text containing ``--`` or
+``/*`` is rejected outright rather than trusting either side's comment handling.
 """
 
 import sqlglot
@@ -27,10 +29,12 @@ from sqlglot.tokens import Token, TokenType
 
 from fabric.spark.livy.connect.catalog import CatalogPlan
 from fabric.spark.livy.connect.errors import UnsupportedOperationError
+from fabric.spark.livy.connect.query import has_unquoted_stream
 
 _MAX_SQL_BYTES = 256_000
 _ADDED_RESOURCES = frozenset({"JAR", "JARS", "FILE", "FILES", "ARCHIVE", "ARCHIVES"})
 _FUNCTION_MODIFIERS = frozenset({"OR", "REPLACE", "TEMPORARY", "TEMP"})
+_MAX_FOLDED_DEPTH = 4
 
 
 def _leading_words(tokens: list[Token]) -> list[str]:
@@ -102,7 +106,28 @@ def _denied(query: str, tokens: list[Token]) -> str | None:
                     index += 2
             if index >= len(tokens) or tokens[index].token_type != TokenType.L_PAREN:
                 return "class-based CREATE FUNCTION (only SQL-bodied functions pass)"
+    try:
+        stream = _has_stream_relation(tokens)
+    except (SqlglotError, RecursionError):
+        stream = True
+    if stream:
+        return "SQL STREAM relations (use spark.readStream with allow_streaming=True)"
     return None
+
+
+def _has_stream_relation(tokens: list[Token], depth: int = 0) -> bool:
+    if has_unquoted_stream(tokens):
+        return True
+    # sqlglot folds a command's tail (OPTIMIZE, VACUUM, EXPLAIN, ...) into one STRING
+    # token; rescan those tails so a STREAM relation cannot hide inside one.
+    for previous, token in zip(tokens, tokens[1:]):
+        if previous.token_type == TokenType.COMMAND and token.token_type == TokenType.STRING:
+            if depth >= _MAX_FOLDED_DEPTH:
+                return True
+            inner = sqlglot.Dialect.get_or_raise("spark").tokenize(token.text)
+            if _has_stream_relation(inner, depth + 1):
+                return True
+    return False
 
 
 def compile_passthrough_sql(query: str) -> CatalogPlan:

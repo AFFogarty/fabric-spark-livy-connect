@@ -49,6 +49,18 @@ DENIED = [
     "CREATE OR REPLACE FUNCTION IDENTIFIER('db.f') AS r'com.example.Udf'",
     "CREATE FUNCTION IF NOT EXISTS IDENTIFIER('db' || '.f') AS 'c'",
     "CREATE FUNCTION IDENTIFIER('f'", "CREATE FUNCTION IDENTIFIER('f') USING JAR 'j.jar'",
+    # Streaming stays behind allow_streaming and spark.readStream, never pass-through.
+    "SELECT * FROM STREAM(t)", "select * from stream t",
+    "SELECT * FROM a JOIN STREAM(b) ON a.k = b.k", "CREATE TABLE x AS SELECT * FROM STREAM(t)",
+    "CREATE MATERIALIZED LAKE VIEW v AS SELECT * FROM STREAM t",
+    # sqlglot folds these commands' tails into one string token; they are rescanned.
+    "EXPLAIN SELECT * FROM STREAM(s)", "explain extended select * from stream s",
+    "OPTIMIZE t WHERE d IN (SELECT d FROM STREAM s)", "EXPLAIN EXPLAIN SELECT * FROM STREAM s",
+    "CALL p((SELECT * FROM STREAM s))",
+    # Pass-through has no parse tree, so STREAM is refused in any position.
+    "SELECT delete FROM STREAM s", "SELECT a AS distinct FROM STREAM(lake.events)",
+    "INSERT INTO lake.t SELECT x AS delete FROM STREAM(lake.events)",
+    "SELECT * FROM lake.t AS limit, STREAM(lake.events)", "OPTIMIZE stream WHERE d = 1",
 ]
 ALLOWED = [
     UNRECOGNIZED, "VACUUM silver.orders RETAIN 168 HOURS", "OPTIMIZE t ZORDER BY (c);",
@@ -59,6 +71,9 @@ ALLOWED = [
     "CREATE FUNCTION IDENTIFIER('f')() RETURNS INT RETURN 1",
     "CREATE FUNCTION f () RETURNS INT RETURN 1",
     "CREATE FUNCTION f(t STRING) RETURNS TABLE (a INT) RETURN SELECT a FROM t2 JOIN t3 USING (a)",
+    "CREATE FUNCTION g() RETURNS TABLE (a INT) RETURN SELECT a FROM stream",
+    "MSCK REPAIR TABLE stream", "EXPLAIN SELECT * FROM stream", "OPTIMIZE `stream` WHERE d = 1",
+    "SELECT 'stream x' AS c FROM t, stream",
 ]
 
 
@@ -146,11 +161,40 @@ def test_execution_failure_is_reported_and_never_replayed(setup: Any, query: str
     (True, "EXECUTE IMMEDIATE 'SET a = b'", "pass-through does not run EXECUTE"),
     (True, "OPTIMIZE t; SET a = b", "pass-through does not run multiple"),
     (True, "/* /*+ */ SET a = b --*/ OPTIMIZE t", "pass-through does not run SQL comments"),
+    (True, "CREATE TABLE x AS SELECT * FROM STREAM t", "pass-through does not run SQL STREAM"),
 ])
 def test_local_rejection_without_fabric_contact(
     setup: Any, passthrough: bool, query: str, message: str,
 ) -> None:
     _local_rejection(setup, query, message, passthrough)
+
+
+@pytest.mark.parametrize(
+    ("passthrough", "streaming"), [(False, False), (True, False), (True, True)],
+)
+@pytest.mark.parametrize("query", [
+    "SELECT * FROM STREAM(lake.events)", "SELECT event AS delete FROM STREAM(lake.events)",
+    "INSERT INTO lake.t SELECT x AS delete FROM STREAM(lake.events)",
+    "CREATE OR REPLACE MATERIALIZED LAKE VIEW mv AS SELECT * FROM STREAM(src)",
+    "SELECT event AS delete FROM LATERAL STREAM(lake.events) AS s",
+    "CREATE OR REPLACE VIEW lake.v AS SELECT event AS delete FROM LATERAL STREAM(lake.events) AS s",
+    "CREATE MATERIALIZED LAKE VIEW mv AS SELECT event AS delete FROM LATERAL STREAM(lake.events)",
+])
+def test_sql_stream_relations_never_reach_fabric(
+    setup: Any, query: str, passthrough: bool, streaming: bool,
+) -> None:
+    bridge = LocalBridge(
+        setup.client,
+        replace(setup.config, sql_passthrough=passthrough, allow_streaming=streaming),
+    )
+    spark = SparkSession(bridge.connection)
+    try:
+        with pytest.raises(PySparkException, match="SQL STREAM relations"):
+            spark.sql(query)
+        assert setup.transport.calls == []
+    finally:
+        spark.stop()
+        bridge.close()
 
 
 def test_parameterized_sql_is_not_passed_through(setup: Any) -> None:

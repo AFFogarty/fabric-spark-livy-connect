@@ -42,6 +42,121 @@ def is_sql_write_candidate(query: str) -> bool:
     }
 
 
+_STREAM_RELATION = (
+    "SQL STREAM relations are not supported; use spark.readStream with "
+    "allow_streaming=True. Quote a table or column named stream with backticks."
+)
+# Spark 4.1 tries streamRelationPrimary first, and STREAM plus most keywords are
+# non-reserved, so only these followers cannot begin its multipart identifier.
+_STREAM_SAFE_FOLLOWERS = frozenset({
+    TokenType.R_PAREN, TokenType.COMMA, TokenType.SEMICOLON, TokenType.DOT,
+})
+_FROM_CLAUSE_ENDS = frozenset({
+    "WHERE", "GROUP", "HAVING", "ORDER", "SORT", "CLUSTER", "DISTRIBUTE", "LIMIT",
+    "OFFSET", "WINDOW", "QUALIFY", "UNION", "INTERSECT", "EXCEPT", "MINUS", "SELECT",
+    "INSERT", "SET",
+})
+_QUOTED_TOKENS = frozenset(
+    {TokenType.IDENTIFIER} | {kind for kind in TokenType if kind.name.endswith("STRING")}
+)
+
+
+def has_unquoted_stream(tokens: list[Token]) -> bool:
+    """Whether any unquoted STREAM, in any position, could begin a stream relation.
+
+    Stricter than :func:`reject_stream_relations`, for callers with no parse tree to
+    check (SQL pass-through). Backticks keep a table or column named stream usable.
+    """
+    return any(
+        token.token_type not in _QUOTED_TOKENS and token.text.upper() == "STREAM"
+        and index + 1 < len(tokens)
+        and tokens[index + 1].token_type not in _STREAM_SAFE_FOLLOWERS
+        for index, token in enumerate(tokens)
+    )
+
+
+def _is_operator_from(seen: list[str]) -> bool:
+    """FROM that cannot start a relation: a leading DELETE FROM, or IS [NOT] DISTINCT FROM.
+
+    DELETE and DISTINCT are non-reserved, so a column or alias with either name does
+    not make the FROM after it an operator.
+    """
+    if seen == ["DELETE"]:
+        return True
+    return seen[-1:] == ["DISTINCT"] and (
+        seen[-2:-1] == ["IS"] or seen[-3:-1] == ["IS", "NOT"]
+    )
+
+
+def reject_stream_relations(tokens: list[Token], root: exp.Expression | None = None) -> None:
+    """Fail closed on Spark's SQL STREAM relation, in every streaming mode.
+
+    A token is in relation position after FROM, JOIN or LATERAL, after a comma in
+    a FROM list, or after a parenthesis opened there. An unquoted STREAM there may
+    only be followed by the end of input or by ``)``, ``,``, ``;`` or ``.``.
+    """
+    in_from = [False]
+    start = False
+    seen: list[str] = []
+    for index, token in enumerate(tokens):
+        quoted = token.token_type in {TokenType.IDENTIFIER, TokenType.STRING}
+        # sqlglot emits some keyword pairs, such as ORDER BY, as one token.
+        words = [] if quoted else token.text.upper().split()
+        word = words[0] if words else ""
+        if start and word == "STREAM" and index + 1 < len(tokens) and (
+            tokens[index + 1].token_type not in _STREAM_SAFE_FOLLOWERS
+        ):
+            raise UnsupportedOperationError(_STREAM_RELATION)
+        following = False
+        if token.token_type == TokenType.L_PAREN:
+            in_from.append(start)
+            following = start
+        elif token.token_type == TokenType.R_PAREN:
+            if len(in_from) > 1:
+                in_from.pop()
+        elif word == "FROM" and not _is_operator_from(seen):
+            in_from[-1] = True
+            following = True
+        elif word == "JOIN":
+            following = True
+        elif word == "LATERAL":
+            if index + 1 < len(tokens) and tokens[index + 1].text.upper() == "VIEW":
+                in_from[-1] = False
+            else:
+                following = start
+        elif token.token_type == TokenType.COMMA:
+            following = in_from[-1]
+        elif word in _FROM_CLAUSE_ENDS:
+            in_from[-1] = False
+        start = following
+        seen.append(word)
+    if root is None:
+        return
+    # Spark has no STREAM function, so any STREAM(...) call shape is a stream relation,
+    # whether sqlglot places it under a Table, a Lateral or elsewhere. A qualified
+    # call (`db.stream(...)`) is a user function: a stream relation is never qualified.
+    for call in root.find_all(exp.Anonymous):
+        if str(call.this).upper() == "STREAM" and not (
+            isinstance(call.parent, exp.Dot) and call.arg_key == "expression"
+        ):
+            raise UnsupportedOperationError(_STREAM_RELATION)
+    # DELETE/UPDATE/MERGE targets and a MERGE source table are table names in Spark's
+    # grammar, never stream relations, even when aliased.
+    dml_tables = [root.this, root.args.get("using")] if isinstance(
+        root, (exp.Delete, exp.Update, exp.Merge),
+    ) else []
+    for table in root.find_all(exp.Table):
+        if any(table is named for named in dml_tables):
+            continue
+        target = table.this
+        if (
+            isinstance(target, exp.Identifier) and not target.quoted
+            and target.name.upper() == "STREAM" and table.args.get("alias") is not None
+            and not table.args.get("db") and not table.args.get("catalog")
+        ):
+            raise UnsupportedOperationError(_STREAM_RELATION)
+
+
 def validate_read_query(query: str) -> None:
     """Accept SELECT or bounded SHOW/DESCRIBE metadata grammar, preserving SQL text."""
     tokens = _sql_tokens(query)
@@ -274,6 +389,11 @@ def validate_query(query: str) -> None:
     if len(query.encode("utf-8")) > 256_000:
         raise UnsupportedOperationError("The SQL statement exceeds the MVP's 256 KB limit.")
     try:
+        tokens = sqlglot.Dialect.get_or_raise("spark").tokenize(query)
+    except (ParseError, TokenError, UnsupportedError, RecursionError):
+        tokens = []  # Parsing below rejects untokenizable SQL with the existing message.
+    reject_stream_relations(tokens)
+    try:
         statements = sqlglot.parse(query, read="spark", error_level=ErrorLevel.RAISE)
     except (ParseError, TokenError, UnsupportedError):
         raise UnsupportedOperationError(
@@ -288,6 +408,7 @@ def validate_query(query: str) -> None:
         isinstance(node, (exp.DDL, exp.DML, exp.Command, exp.Into)) for node in statement.walk()
     ):
         raise UnsupportedOperationError("Commands and writes are not supported inside the query.")
+    reject_stream_relations([], statement)
 
 
 def _write_parse_text(query: str) -> str:
@@ -549,6 +670,7 @@ def compile_sql_write(query: str) -> str:
     if len(query.encode("utf-8")) > 256_000:
         raise UnsupportedOperationError("The SQL write exceeds the 256 KB limit.")
     try:
+        reject_stream_relations(sqlglot.Dialect.get_or_raise("spark").tokenize(query))
         parse_text = _write_parse_text(query)
         statements = sqlglot.parse(
             parse_text, read="spark", error_level=ErrorLevel.RAISE
@@ -562,6 +684,7 @@ def compile_sql_write(query: str) -> str:
             "Only one INSERT, CREATE/REPLACE TABLE, MERGE, UPDATE or DELETE is supported."
         )
     root = statements[0]
+    reject_stream_relations([], root)
     if isinstance(root, exp.Create):
         if root.args.get("kind") != "TABLE":
             raise UnsupportedOperationError("Only CREATE/REPLACE TABLE is supported.")

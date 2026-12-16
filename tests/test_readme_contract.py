@@ -66,6 +66,7 @@ DEFAULTS = {
     "livy_session_reuse": False, "high_concurrency": False, "session_tag": None,
     "authentication": "azure-cli", "debugger_safe": None,
     "allow_python_udfs": False, "max_python_udf_bytes": 262_144,
+    "allow_streaming": False,
     "checkpoint_storage_root": None, "max_remote_objects": 128,
     "max_remote_plan_bytes": 1_048_576,
 }
