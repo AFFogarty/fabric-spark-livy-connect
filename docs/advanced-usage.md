@@ -121,8 +121,10 @@ combinations must be fixed explicitly, not retried using another execution mode.
 The subset includes scalar Python UDFs (ordinary or Arrow-optimized), scalar and
 scalar-iterator pandas UDFs, `mapInPandas`/`mapInArrow`, grouped
 `applyInPandas`/`applyInArrow`, and their cogrouped equivalents with declared schemas.
-Grouped aggregate/window UDFs, table UDFs, streaming/stateful Python families and
-unsupported resource-profile/ordering options remain rejected.
+Grouped aggregate/window UDFs, table UDFs, stateful streaming Python families and
+unsupported resource-profile/ordering options remain rejected. Trusted streaming
+`foreachBatch` callbacks are covered under
+[Structured Streaming](api-guide.md#trusted-foreachbatch).
 Return shape, nulls, key arguments and Arrow
 conversion follow the native operation's contract. A complete group or cogroup
 can occupy worker memory regardless of batch size; bounded final results do not
@@ -197,8 +199,9 @@ relative `Files/...` path refers to the attached lakehouse.
 Use remotely accessible storage and credentials
 already authorized for it. Schema inference and reader options retain the remote
 provider's semantics; incompatible options or runtime restrictions can still
-fail remotely. JDBC, streaming, custom providers, and executable reader extensions
-are not enabled.
+fail remotely. JDBC, custom providers, and executable reader extensions are not
+enabled; streaming reads use the separate opt-in
+[Structured Streaming](api-guide.md#streaming-sources) subset.
 
 Generic `load()` requires an explicit allowlisted `format`; the adapter does not
 guess the remote session's default provider. Explicit client-local paths
