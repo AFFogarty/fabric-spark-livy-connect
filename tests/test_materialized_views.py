@@ -297,6 +297,18 @@ def test_malformed_or_undocumented_sql_rejected(query: str) -> None:
 
 
 @pytest.mark.parametrize("query", [
+    "CREATE MATERIALIZED LAKE VIEW v AS SELECT * FROM STREAM(src)",
+    "CREATE OR REPLACE MATERIALIZED LAKE VIEW v AS SELECT * FROM STREAM lake.src",
+    "CREATE MATERIALIZED LAKE VIEW v AS SELECT * FROM a JOIN STREAM(s) ON a.k = s.k",
+    "CREATE MATERIALIZED LAKE VIEW v AS WITH c AS (SELECT * FROM STREAM(s)) SELECT * FROM c",
+    "CREATE MATERIALIZED LAKE VIEW v AS SELECT x AS delete FROM STREAM(s)",
+])
+def test_stream_relations_are_rejected_in_view_queries(query: str) -> None:
+    with pytest.raises(UnsupportedOperationError, match="SQL STREAM relations"):
+        compile_materialized_view_sql(query)
+
+
+@pytest.mark.parametrize("query", [
     "",
     "SELECT 1",
     "SHOW MATERIALIZED LAKE VIEWS IN silver",

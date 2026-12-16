@@ -31,6 +31,7 @@ class FabricConfig:
     max_python_udf_bytes: int = 262_144
     livy_client: str = "sdk"
     sql_passthrough: bool = False
+    allow_streaming: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.livy_client, str) or self.livy_client not in {"custom", "sdk"}:
@@ -39,6 +40,8 @@ class FabricConfig:
             raise ValueError("allow_python_udfs must be boolean.")
         if type(self.sql_passthrough) is not bool:
             raise ValueError("sql_passthrough must be boolean.")
+        if type(self.allow_streaming) is not bool:
+            raise ValueError("allow_streaming must be boolean.")
         for name, maximum in (
             ("max_remote_objects", 4096), ("max_remote_plan_bytes", 16_777_216),
             ("max_python_udf_bytes", 16_777_216),
@@ -69,6 +72,11 @@ class FabricConfig:
         if self.high_concurrency and self.livy_session_reuse:
             raise ValueError(
                 "high_concurrency=True cannot be combined with livy_session_reuse=True."
+            )
+        if self.high_concurrency and self.allow_streaming:
+            raise ValueError(
+                "allow_streaming=True requires a dedicated session; it cannot be combined "
+                "with high_concurrency=True."
             )
         if self.session_tag is not None:
             if not isinstance(self.session_tag, str) or not self.session_tag.strip():

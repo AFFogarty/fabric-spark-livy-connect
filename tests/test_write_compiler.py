@@ -285,7 +285,12 @@ def test_dataframe_sql_write_sources_are_validated(query: str) -> None:
     command.write_operation.input.sql.query = query
     with pytest.raises(UnsupportedOperationError):
         compile_write(command)
-    validate_query(query)
+    if "stream(" in query:
+        # Spark parses STREAM(...) as a streaming relation; reads reject it too.
+        with pytest.raises(UnsupportedOperationError, match="SQL STREAM relations"):
+            validate_query(query)
+    else:
+        validate_query(query)
 
 
 def test_dataframe_sql_write_source_is_preserved() -> None:

@@ -40,6 +40,7 @@ remote runtimes.
 | [Views and table lifecycle](#views-and-table-lifecycle) | Create/replace/drop views; rename, alter or truncate tables; manage supported columns and table properties |
 | [Materialized lake views](#fabric-materialized-lake-views) | Create table-based or OneLake file-ingesting Fabric materialized lake views with constraints, refresh hints, partitions and properties; refresh, rename, drop, list and show their definitions |
 | [Batch writes](#batch-writes) | Use V1/V2 writers, merge and SQL writes for supported remote tables and file formats |
+| [Structured Streaming](#structured-streaming-phase-1-opt-in) | Opt into finite `availableNow`/`once` streams from Delta tables or remote files into Delta tables, file paths or `foreachBatch`, with query status, progress and await controls |
 | [Cache and checkpoints](advanced-usage.md#owned-cache-and-checkpoint-state) | Cache/persist/unpersist in classic sessions; create owned local checkpoints in classic/HC or durable checkpoints with an explicit classic-session storage root |
 | [Stateless ML](advanced-usage.md#stateless-ml-transformers) | Compose Tokenizer, RegexTokenizer, StopWordsRemover and Binarizer through standard `pyspark.ml` APIs |
 | [Python and pandas execution](advanced-usage.md#opt-in-python-and-pandas-execution) | Opt into scalar Python/pandas UDFs, registration, and pandas/Arrow map, grouped and cogrouped operations on remote PySpark 4.1.x with matching Python 3.13 major/minor and bundled cloudpickle |
@@ -57,8 +58,10 @@ client). Ordinary analytics does not establish Python UDF compatibility.
 See [current validation](development.md#current-validation) for tested capabilities and runtime
 coverage, and the sections below for each API's prerequisites.
 
-**Streaming is not supported**, including readers, writers, query control, and
-callbacks. Other exclusions are JDBC reads/writes and arbitrary data-source providers,
+**Structured Streaming is opt-in and limited to finite triggers** (see
+[Structured Streaming](#structured-streaming-phase-1-opt-in)); open-ended
+triggers, listeners and `foreach` remain unsupported. Other exclusions are JDBC
+reads/writes and arbitrary data-source providers,
 catalog APIs outside the documented subset, global temporary views, parameterized SQL,
 public cancellation, concurrent actions within one session, and process-restart recovery.
 Supported SQL can read provider-qualified remote paths.
@@ -319,6 +322,9 @@ work without a connector release. Consequences:
   `CACHE`/`UNCACHE`/`CLEAR CACHE`, `ADD JAR|FILE|ARCHIVE`, class-based
   `CREATE FUNCTION` (only SQL-bodied `name(params) ... RETURN ...` functions pass,
   so `USING` resources never do), `EXECUTE IMMEDIATE`, `BEGIN ... END` compound statements,
+  SQL `STREAM` relations (in pass-through, an unquoted `stream` anywhere must end
+  the statement or be followed by `)`, `,`, `;` or `.`; backtick-quote other uses;
+  see [Structured Streaming](#structured-streaming-phase-1-opt-in)),
   and any `;` other than trailing ones or any SQL comment (`--`, `/*`), even inside
   a literal. Comments are refused because Spark's lexer and the local tokenizer
   end them differently, which could otherwise hide a denied statement.
@@ -606,3 +612,167 @@ rows.write.format("delta").mode("append").saveAsTable("dbo.customer_categories")
   writes. **An unknown outcome is never blindly retried.** Timeouts, disconnects,
   and closing do not guarantee rollback; reconcile the destination before retrying.
   There is no exactly-once guarantee across process restarts.
+
+## Structured Streaming (phase 1, opt-in)
+
+Streaming is disabled by default (`allow_streaming=False`). Opt in on a dedicated
+session; `allow_streaming=True` cannot be combined with `high_concurrency=True`.
+Phase 1 runs **finite** queries only: every query needs
+`trigger(availableNow=True)` (or the deprecated `trigger(once=True)`) and an
+explicit `checkpointLocation`.
+
+```python
+from fabric.spark.livy.connect import FabricSparkSession
+
+with FabricSparkSession(
+    workspace_id="<workspace-id>",
+    lakehouse_id="<lakehouse-id>",
+    authentication="azure-cli",
+    allow_streaming=True,
+) as spark:
+    query = (
+        spark.readStream.table("dbo.orders")
+        .writeStream.option("checkpointLocation", "Files/checkpoints/orders_copy")
+        .queryName("orders_copy")
+        .trigger(availableNow=True)
+        .toTable("dbo.orders_copy")
+    )
+    query.awaitTermination(600)
+    print(query.lastProgress.numInputRows if query.lastProgress else 0)
+```
+
+Each query starts in the background on the remote Spark driver of the owning
+Livy session. Running the same query again with the same checkpoint processes
+only new data: Spark keeps the query `id` and assigns a new `runId`.
+
+### Streaming sources
+
+| Source | API | Requirements and options |
+| --- | --- | --- |
+| Delta table | `spark.readStream.table(name)` | The table must exist and be Delta (checked remotely before the query starts). Options: `maxFilesPerTrigger`, `maxBytesPerTrigger`, `ignoreDeletes`, `ignoreChanges`, `skipChangeCommits`, `startingVersion`, `startingTimestamp`, `withEventTimeOrder` |
+| Delta path | `spark.readStream.format("delta").load(path)` | Same Delta options; no user schema |
+| Files | `spark.readStream.format(f).schema(s).load(path)` for `parquet`, `csv`, `json` or `text` | Exactly one remote path; an explicit schema for Parquet, CSV and JSON. Options: `maxFilesPerTrigger`, `latestFirst`, `fileNameOnly`, `maxFileAge`, plus CSV `header`, `sep`, `delimiter`, `quote`, `escape`, `nullValue`, `dateFormat`, `timestampFormat`, `encoding`, `multiLine`, `comment`; JSON `multiLine`, `primitivesAsString`, `dateFormat`, `timestampFormat`, `encoding`; Parquet `mergeSchema`; text `wholetext`, `lineSep` |
+
+Option keys are ASCII and case-insensitive; anything outside these allowlists,
+case-folded duplicates, a `path` option, `cleanSource`, `sourceArchiveDir` and the
+Delta change-feed options `readChangeFeed`/`readChangeData` are rejected locally.
+Client-local paths are never uploaded.
+
+Streaming DataFrames reuse the batch transformation subset (projections,
+filters, supported joins and aggregations) plus
+`withWatermark(column, "<1-999999> seconds|minutes|hours|days")`. The event-time
+`window()`/`session_window()` grouping functions are not in the function
+allowlist. A streaming DataFrame can only start a query or answer
+`schema`/`columns`/`printSchema`/`isStreaming`/`explain`; batch actions, writes,
+views, cache and checkpoints reject it before any remote call. Streaming plans
+cannot include `spark.sql(...)` relations; build static join or union inputs
+with `spark.table(...)` or the DataFrame API. Spark SQL's `STREAM(table)` /
+`STREAM table` relation is rejected in every SQL read and write, including
+materialized lake view queries, with or without `allow_streaming`, and
+`sql_passthrough=True` never forwards it. An unquoted table
+named `stream` is accepted only at the end
+of a relation (for example `FROM stream` or `FROM a, stream`); quote it as
+`` `stream` `` elsewhere. Likewise, call a user function named `stream` qualified
+(`db.stream(...)`) or quoted (`` `stream`(...) ``).
+
+### Sinks, output modes and checkpoints
+
+| Sink | API | Output modes | Sink options |
+| --- | --- | --- | --- |
+| Delta table | `toTable(name)` (format omitted or `delta`; an existing target must be Delta) | `append`, `complete` | `checkpointLocation`, `mergeSchema`, `userMetadata` |
+| Delta path | `format("delta").start(path)` | `append`, `complete` | `checkpointLocation`, `mergeSchema`, `userMetadata` |
+| Parquet or JSON path | `format("parquet"/"json").start(path)` | `append` | `checkpointLocation`, `compression` |
+| CSV path | `format("csv").start(path)` | `append` | `checkpointLocation`, `compression`, `header`, `sep` |
+| `foreachBatch` | `foreachBatch(function).start()` | `append`, `complete`, `update` | `checkpointLocation` |
+
+- Use exactly one target. A sink path can be the `start(path)` argument or a
+  single `path` option, not both. `partitionBy` applies to table and path sinks;
+  `clusterBy` only to Delta sinks; they cannot be combined. Name a query only
+  with `queryName(...)` (an identifier of at most 128 characters).
+- `checkpointLocation` is required for every sink. It must be a remote path and
+  must not equal or contain the sink path or a streaming source path, or be
+  contained by them. This check is lexical; it cannot detect two spellings of
+  the same location (for example a `Files/...` path and its `abfss://` URI).
+- **The checkpoint belongs to one query.** Reuse it only to resume that same
+  query. The connector never deletes checkpoints; remove them yourself when a
+  query is retired.
+
+### Query control
+
+| API | Behavior |
+| --- | --- |
+| `id`, `runId`, `name`, `isActive`, `status` | Spark's values for the owned run; `status` messages are Spark's own text and can include resolved storage paths |
+| `lastProgress`, `recentProgress` | Spark's exact progress JSON parsed by the pinned client. `recentProgress` is oldest to newest and drops whole oldest entries to fit `max_result_bytes` |
+| `explain(extended=False)` | Spark's query plan text |
+| `exception()` | `None` while healthy; otherwise a `StreamingQueryException` carrying only the Spark condition, never the remote message or stack trace |
+| `awaitTermination(timeout=None)` | Waits in remote slices of at most 20 seconds under one end-to-end budget; returns `False` on timeout. A failed query raises `StreamingQueryException` on every call without poisoning the session |
+| `stop()` | Stops the run; stopping a terminated run is a no-op |
+| `spark.streams.active`, `get(id)` | Active runs started by this session; `get` returns `None` for other IDs |
+| `spark.streams.awaitAnyTermination(timeout=None)`, `resetTerminated()` | Spark semantics for this session's runs |
+
+### Lifetime, cost and limits
+
+- The connector manages a query's lifetime through the Livy session it owns.
+  `stop()` or leaving the `with` block stops owned active runs when the session is
+  healthy and idle, then deletes the Livy session; if the session is unhealthy or
+  a start outcome is unknown, it deletes the session directly, which also stops
+  its queries. An unconfirmed deletion is reported with the Livy session ID.
+  A session that started a query is never retained for warm reuse.
+- If the process exits **without** closing the session, the Livy session and any
+  running query continue on Fabric, which ends sessions after a period of
+  inactivity. The connector keeps no persistent handle, so a new client cannot
+  reattach to, inspect or stop that query. Close sessions explicitly; phase 1
+  allows only finite triggers partly for this reason.
+- **Do not run other actions while waiting.** A wait occupies the session's
+  single execution slot; concurrent calls on the same session fail until it
+  returns. Prefer finite timeouts.
+- A session can start at most 32 query runs, including terminated ones; a start
+  is a write that is never retried, and a lost acknowledgement makes the session
+  unusable for further work. A duplicate active query name is rejected without
+  changing the existing query. When Spark itself rejects a start (for example
+  `complete` output without an aggregation), no query runs and the session stays
+  usable; a `toTable` target may already have been created.
+- Queries consume Fabric capacity while they run. Each control call or wait slice
+  is a remote statement.
+
+### Trusted `foreachBatch`
+
+`foreachBatch` sends a cloudpickled Python function to the remote driver. It
+requires **both** `allow_streaming=True` and `allow_python_udfs=True`, and the
+same Python, PySpark and cloudpickle compatibility as
+[Python UDFs](advanced-usage.md#opt-in-python-and-pandas-execution). The payload is
+never unpickled on the client; the remote driver checks versions before loading it.
+
+```python
+def upsert(batch, batch_id):
+    # `batch` is a classic PySpark DataFrame on the Fabric driver.
+    (batch.write.format("delta").mode("append")
+        .option("txnAppId", "orders_upsert").option("txnVersion", batch_id)
+        .saveAsTable("dbo.orders_audit"))
+
+query = (
+    spark.readStream.table("dbo.orders")
+    .writeStream.option("checkpointLocation", "Files/checkpoints/orders_audit")
+    .trigger(availableNow=True)
+    .foreachBatch(upsert)
+    .start()
+)
+```
+
+- The callback receives a **classic** DataFrame. Use `batch.sparkSession` and
+  import `pyspark.sql.functions` inside the function; never capture the client
+  session, credentials or connector objects.
+- A batch can be replayed after a failure or restart. Make the callback
+  idempotent by `batch_id`, for example with Delta `txnAppId`/`txnVersion`.
+- Avoid printing from callbacks. Output written while another connector action
+  runs can make that action fail with an invalid-result error.
+
+### Deferred in phase 1
+
+`processAllAvailable` (use `availableNow` with `awaitTermination`),
+`processingTime`, continuous and default (unbounded) triggers, streaming query
+listeners (`addListener`/`removeListener`), `foreach`,
+`dropDuplicatesWithinWatermark`, `rate`/`memory`/`console`/Kafka sources and sinks,
+Delta change-feed reads, stateful Python (`applyInPandasWithState`,
+`transformWithStateInPandas`), high-concurrency sessions, and detaching or
+reattaching to queries across client processes.

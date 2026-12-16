@@ -13,7 +13,7 @@ needed to run the examples.
 .\.venv\Scripts\python.exe -m pip install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,sdk]"
 $env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
-.\.venv\Scripts\python.exe -m pytest tests -q --ignore=tests\test_live_batch_analytics.py --ignore=tests\test_live_hc.py --ignore=tests\test_live_writes.py --ignore=tests\test_live_advanced.py --ignore=tests\test_live_materialized_views.py
+.\.venv\Scripts\python.exe -m pytest tests -q --ignore=tests\test_live_batch_analytics.py --ignore=tests\test_live_hc.py --ignore=tests\test_live_writes.py --ignore=tests\test_live_advanced.py --ignore=tests\test_live_materialized_views.py --ignore=tests\test_live_streaming.py
 .\.venv\Scripts\python.exe -m ruff check src tests examples tools
 .\.venv\Scripts\python.exe -m mypy src\fabric\spark\livy\connect tools\log_dashboard.py examples\high_concurrency_extended.py examples\catalog_discovery.py examples\milestone1_analytics.py examples\milestone2_3_analytics.py examples\stateless_ml.py examples\materialized_lake_views_validation.py
 .\.venv\Scripts\python.exe -m build
@@ -21,12 +21,14 @@ $env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
 
 ### Current validation
 
-The `1.0.1.dev3` candidate adds explicit `sql_passthrough=True` for otherwise
-unrecognized SQL, retaining the strict default, local denied-family checks,
-bounded results and eager execution without replay. It retains materialized lake
-views, Delta history/version restore, partition overwrite and read-limit recovery.
+The `1.0.1.dev4` candidate adds opt-in `allow_streaming=True` for finite
+`availableNow`/`once` Structured Streaming on dedicated sessions. Streaming remains
+disabled by default and incompatible with HC; SQL streaming relations stay
+rejected, including with SQL pass-through enabled. It retains strict SQL defaults,
+bounded results, no uncertain-write replay and the earlier batch/MLV capabilities.
 Fresh installed-wheel SDK/custom and hosted results belong in its review record.
-Earlier live results do not qualify this new pass-through path; separately
+Contributor-reported SDK live results are recorded in the streaming PR, not
+reclassified as maintainer qualification of the refreshed wheel. Separately
 authorize any new billable validation. The Microsoft Livy SDK remains `0.1.0.dev2`.
 
 **Earlier recorded qualification, December 12, 2026:** the complete offline suite
@@ -117,8 +119,10 @@ partition overwrite, using only its own UUID-named tables. Advanced tests write 
 durable checkpoint beneath a UUID-named
 directory in the lakehouse's `Files` area. Materialized lake view tests create
 disposable source tables and views in the `dbo` schema and files under `Files`;
-they require a schema-enabled lakehouse. Use a dedicated test target with
-appropriate permissions, not a production workload.
+they require a schema-enabled lakehouse. Streaming tests run finite
+`availableNow` queries between UUID-named tables, keeping checkpoints and path
+sinks beneath one UUID-named `Files` folder that teardown removes. Use a
+dedicated test target with appropriate permissions, not a production workload.
 
 The fixtures default to SDK mode, matching the public constructor. To select a
 backend explicitly, set `FABRIC_CONNECT_LIVE_LIVY_CLIENT` to `sdk` or `custom`;
@@ -134,13 +138,15 @@ $env:FABRIC_CONNECT_LIVE_WRITE_TESTS = "1"
 $env:FABRIC_CONNECT_LIVE_ADVANCED_TESTS = "1"
 $env:FABRIC_CONNECT_LIVE_ADVANCED_HC_TESTS = "1"
 $env:FABRIC_CONNECT_LIVE_MLV_TESTS = "1"
+$env:FABRIC_CONNECT_LIVE_STREAMING_TESTS = "1"
 $env:FABRIC_CONNECT_LIVE_LIVY_CLIENT = "sdk"
-.\.venv\Scripts\python.exe -m pytest tests\test_live_batch_analytics.py tests\test_live_hc.py tests\test_live_writes.py tests\test_live_advanced.py tests\test_live_materialized_views.py -q -x
+.\.venv\Scripts\python.exe -m pytest tests\test_live_batch_analytics.py tests\test_live_hc.py tests\test_live_writes.py tests\test_live_advanced.py tests\test_live_materialized_views.py tests\test_live_streaming.py -q -x
 ```
 
 Fixtures attempt to remove their exact generated resources and surface cleanup
 failures. If a run is interrupted or teardown fails, inspect the reported owned
 resources in Fabric; never delete shared compute or unrelated storage.
 Python cases skip when their runtime prerequisites are unmet. The incompatible-
-runtime rejection test skips on a compatible target. A skip is not a passing
-check of that case.
+runtime rejection test skips on a compatible target. The streaming `foreachBatch`
+case skips unless the client's Python major/minor matches the remote runtime.
+A skip is not a passing check of that case.

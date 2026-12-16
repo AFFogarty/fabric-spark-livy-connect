@@ -59,7 +59,7 @@ def test_request_roundtrip_preserves_types_and_all_options() -> None:
         livy_client="sdk",
         livy_session_reuse=True, session_timeout=81, execution_timeout=82.5,
         request_timeout=3.5, poll_interval=0.01, max_display_rows=1,
-        max_display_bytes=2, max_result_rows=3, max_result_bytes=4,
+        max_display_bytes=2, max_result_rows=3, max_result_bytes=4, allow_streaming=True,
     )
     credentials = CredentialOptions(
         authentication="client-certificate", tenant_id=WORKSPACE, client_id=LAKEHOUSE,
@@ -73,6 +73,7 @@ def test_request_roundtrip_preserves_types_and_all_options() -> None:
     assert type(decoded[0].execution_timeout) is float
     assert type(decoded[0].livy_session_reuse) is bool
     assert type(decoded[0].max_result_rows) is int
+    assert decoded[0].allow_streaming is True
     assert process._decode_request(process._request(config(), options(), None)) == (
         config(), options(), None,
     )
@@ -102,6 +103,7 @@ def test_high_concurrency_request_roundtrip(tag: str | None) -> None:
     {"high_concurrency": True, "session_tag": ""},
     {"high_concurrency": True, "session_tag": " \t"},
     {"high_concurrency": True, "session_tag": "\u00e9" * 129},
+    {"high_concurrency": True, "allow_streaming": True},
 ])
 def test_helper_rejects_invalid_high_concurrency_combinations(updates: dict[str, object]) -> None:
     request = process._request(config(), options(), None)
@@ -142,6 +144,7 @@ def test_ipc_size_limits() -> None:
     ("config", "livy_client", "auto"),
     ("config", "session_tag", False),
     ("config", "sql_passthrough", 1), ("config", "sql_passthrough", "true"),
+    ("config", "allow_streaming", 1), ("config", "allow_streaming", None),
     ("credentials", "send_certificate_chain", 1), ("credentials", "access_token", 12),
     ("credentials", "authentication", None),
 ])

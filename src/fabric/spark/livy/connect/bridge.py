@@ -5,17 +5,22 @@ import json
 import re
 import secrets
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass, field
-from typing import Protocol
+from dataclasses import dataclass, field, replace
+from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 import grpc
 import pyarrow as pa
+from google.protobuf import any_pb2
+from google.rpc import code_pb2, error_details_pb2, status_pb2
+from grpc_status import rpc_status
 from pyspark.sql.connect.proto import base_pb2 as pb
 from pyspark.sql.connect.proto import base_pb2_grpc as rpc
+from pyspark.sql.connect.proto.commands_pb2 import Command
 from pyspark.sql.connect.proto.common_pb2 import StorageLevel
 from pyspark.sql.connect.proto.relations_pb2 import Relation
 from pyspark.sql.connect.types import pyspark_types_to_proto_types
@@ -28,12 +33,14 @@ from fabric.spark.livy.connect.dataframe import (
     DataFramePreview,
     compile_dataframe,
     compile_python_udf_registration,
+    contains_streaming_read,
 )
 from fabric.spark.livy.connect.errors import (
     FabricAuthenticationError,
     FabricPythonError,
     FabricResultError,
     FabricSparkError,
+    FabricStreamingQueryError,
     FabricTimeoutError,
     FabricUnknownOutcomeError,
     UnsupportedOperationError,
@@ -57,6 +64,16 @@ from fabric.spark.livy.connect.results import DataFrameResult, parse_schema
 from fabric.spark.livy.connect.runtime_config import (
     MUTABLE_SQL_CONFIG_KEYS,
     validate_config_updates,
+)
+from fabric.spark.livy.connect.streaming import (
+    AWAIT_SLICE_MS,
+    MAX_STREAM_RUNS,
+    STREAMING_EXCEPTION_CLASS,
+    CompiledStreamStart,
+    StreamCommand,
+    compile_manager_command,
+    compile_query_command,
+    compile_stream_start,
 )
 from fabric.spark.livy.connect.writes import CompiledWrite, compile_write, validate_sql_write
 
@@ -125,7 +142,18 @@ class PreviewBackend(Protocol):
 
     def modifiable_configs(self, keys: tuple[str, ...]) -> tuple[str, ...]: ...
 
+    def start_stream(self, plan: CompiledStreamStart) -> tuple[str, str, str | None]: ...
+
+    def stream_command(self, command: StreamCommand) -> dict[str, Any]: ...
+
     def close(self) -> None: ...
+
+
+_STREAMING_COMMANDS = frozenset({
+    "write_stream_operation_start", "streaming_query_command",
+    "streaming_query_manager_command", "streaming_query_listener_bus_command",
+})
+_STREAMING_ANALYSIS = frozenset({"schema", "explain", "tree_string", "is_streaming"})
 
 
 @dataclass
@@ -134,8 +162,24 @@ class _Operation:
     ready: threading.Event = field(default_factory=threading.Event)
     responses: tuple[pb.ExecutePlanResponse, ...] = ()
     error: tuple[grpc.StatusCode, str] | None = None
+    status: grpc.Status | None = None
     released: bool = False
     released_until: str = ""
+
+
+def _streaming_status(error: FabricStreamingQueryError) -> grpc.Status:
+    """Carry a sanitized StreamingQueryException as Spark Connect ErrorInfo."""
+    metadata = {"classes": json.dumps([STREAMING_EXCEPTION_CLASS])}
+    if error.error_class is not None:
+        metadata["errorClass"] = error.error_class
+        metadata["messageParameters"] = "{}"
+    detail = any_pb2.Any()
+    detail.Pack(error_details_pb2.ErrorInfo(
+        reason=STREAMING_EXCEPTION_CLASS, domain="org.apache.spark", metadata=metadata,
+    ))
+    return rpc_status.to_status(status_pb2.Status(
+        code=code_pb2.INTERNAL, message=str(error), details=[detail],
+    ))
 
 
 def _failure(error: FabricSparkError) -> tuple[grpc.StatusCode, str]:
@@ -172,6 +216,7 @@ class _Service(rpc.SparkConnectServiceServicer):
         self.execution_lock = threading.Lock()
         self.remote = RemoteState(config.max_remote_objects, config.max_remote_plan_bytes)
         self.registered_python_udfs: set[str] = set()
+        self.streams: dict[tuple[str, str], str | None] = {}
 
     def _check(
         self,
@@ -210,7 +255,9 @@ class _Service(rpc.SparkConnectServiceServicer):
             response_id=str(uuid4()),
         )
 
-    def _compile(self, relation: Relation) -> DataFramePreview:
+    def _compile(
+        self, relation: Relation, *, allow_streaming_reads: bool = False,
+    ) -> DataFramePreview:
         return compile_dataframe(
             self.remote.resolve(relation), max_local_rows=self.config.max_local_rows,
             max_local_bytes=self.config.max_local_bytes,
@@ -218,9 +265,13 @@ class _Service(rpc.SparkConnectServiceServicer):
             allow_python_udfs=self.config.allow_python_udfs,
             max_python_udf_bytes=self.config.max_python_udf_bytes,
             registered_python_udfs=frozenset(self.registered_python_udfs),
+            allow_streaming_reads=allow_streaming_reads,
         )
 
-    def _execute(self, request: pb.ExecutePlanRequest) -> tuple[pb.ExecutePlanResponse, ...]:
+    def _execute(
+        self, request: pb.ExecutePlanRequest,
+        interrupted: Callable[[], bool] = lambda: False,
+    ) -> tuple[pb.ExecutePlanResponse, ...]:
         response = self._response(request.operation_id)
         obj: RemoteObject | None
         kind = request.plan.WhichOneof("op_type")
@@ -360,6 +411,8 @@ class _Service(rpc.SparkConnectServiceServicer):
                 relation.schema = result.schema.json()
             else:
                 response.sql_command_result.relation.CopyFrom(command.input)
+        elif command_kind in _STREAMING_COMMANDS:
+            self._streaming(request.plan.command, response, interrupted)
         elif kind == "command":
             command = type(request.plan.command)()
             command.CopyFrom(request.plan.command)
@@ -462,6 +515,129 @@ class _Service(rpc.SparkConnectServiceServicer):
         complete.result_complete.SetInParent()
         return response, complete
 
+    def _streaming(
+        self, command: Command, response: pb.ExecutePlanResponse,
+        interrupted: Callable[[], bool],
+    ) -> None:
+        kind = command.WhichOneof("command_type")
+        if self.config.high_concurrency:
+            raise UnsupportedOperationError(
+                "Structured Streaming is unsupported in high-concurrency (HC) sessions: "
+                "a background query would outlive or affect other clients."
+            )
+        if not self.config.allow_streaming:
+            raise UnsupportedOperationError(
+                "Structured Streaming requires allow_streaming=True on a dedicated session."
+            )
+        if kind == "streaming_query_listener_bus_command":
+            raise UnsupportedOperationError(
+                "Streaming query listeners are not implemented; poll query status and progress."
+            )
+        if kind == "write_stream_operation_start":
+            if len(self.streams) >= MAX_STREAM_RUNS:
+                raise UnsupportedOperationError(
+                    f"The owned limit of {MAX_STREAM_RUNS} streaming query runs per session "
+                    "was reached; close this session and create a new one."
+                )
+            start = type(command)()
+            start.CopyFrom(command)
+            start.write_stream_operation_start.input.CopyFrom(
+                self.remote.resolve(command.write_stream_operation_start.input),
+            )
+            plan = compile_stream_start(
+                start, max_local_rows=self.config.max_local_rows,
+                max_local_bytes=self.config.max_local_bytes,
+                allow_python_udfs=self.config.allow_python_udfs,
+                max_python_udf_bytes=self.config.max_python_udf_bytes,
+                remote_relations=self.remote.variables,
+                registered_python_udfs=frozenset(self.registered_python_udfs),
+            )
+            query_id, run_id, name = self.backend.start_stream(plan)
+            self.streams[(query_id, run_id)] = name
+            started = response.write_stream_operation_start_result
+            started.query_id.id, started.query_id.run_id = query_id, run_id
+            if name is not None:
+                started.name = name
+            return
+        if kind == "streaming_query_command":
+            value = compile_query_command(command.streaming_query_command)
+            assert value.query is not None
+            if value.query not in self.streams:
+                raise UnsupportedOperationError("Unknown streaming query handle for this session.")
+            result = response.streaming_query_command_result
+            result.query_id.id, result.query_id.run_id = value.query
+            if value.operation == "await_termination":
+                result.await_termination.terminated = self._await(value, interrupted)
+                return
+            data = self.backend.stream_command(value)
+            if value.operation == "status":
+                result.status.status_message = data["message"]
+                result.status.is_data_available = data["data"]
+                result.status.is_trigger_active = data["trigger"]
+                result.status.is_active = data["active"]
+            elif value.operation in {"last_progress", "recent_progress"}:
+                result.recent_progress.recent_progress_json.extend(data["progress"])
+            elif value.operation == "explain":
+                result.explain.result = data["text"]
+            elif value.operation == "exception":
+                result.exception.SetInParent()
+                if data["failed"]:
+                    error = FabricStreamingQueryError(data["error_class"], data["cause"])
+                    result.exception.exception_message = f"StreamingQueryException: {error}"
+                    if data["error_class"] is not None:
+                        result.exception.error_class = data["error_class"]
+            return
+        value = compile_manager_command(command.streaming_query_manager_command)
+        manager = response.streaming_query_manager_command_result
+        manager.SetInParent()
+        if value.operation == "await_any_termination":
+            if not self.streams:
+                raise UnsupportedOperationError(
+                    "awaitAnyTermination requires a streaming query started in this session."
+                )
+            manager.await_any_termination.terminated = self._await(value, interrupted)
+            return
+        owned = {query_id for query_id, _ in self.streams}
+        if not self.streams or (value.operation == "get_query" and value.query_id not in owned):
+            data = {"queries": []}
+        else:
+            data = self.backend.stream_command(value)
+        if value.operation == "reset_terminated":
+            manager.reset_terminated = True
+        elif value.operation == "active":
+            manager.active.SetInParent()
+            for query_id, run_id, name in data["queries"]:
+                instance = manager.active.active_queries.add()
+                instance.id.id, instance.id.run_id = query_id, run_id
+                if name is not None:
+                    instance.name = name
+        elif data["queries"]:
+            query_id, run_id, name = data["queries"][0]
+            manager.query.id.id, manager.query.id.run_id = query_id, run_id
+            if name is not None:
+                manager.query.name = name
+
+    def _await(self, command: StreamCommand, interrupted: Callable[[], bool]) -> bool:
+        """Await in short remote slices under one monotonic budget; drain each slice."""
+        slice_ms = max(1, min(AWAIT_SLICE_MS, int(self.config.execution_timeout * 500)))
+        deadline = (
+            None if command.timeout_ms is None
+            else time.monotonic() + command.timeout_ms / 1000
+        )
+        while True:
+            wait = slice_ms
+            if deadline is not None:
+                remaining = int((deadline - time.monotonic()) * 1000)
+                if remaining <= 0:
+                    return False
+                wait = min(slice_ms, remaining)
+            if self.backend.stream_command(replace(command, timeout_ms=wait))["terminated"]:
+                return True
+            if interrupted():
+                raise FabricSparkError(
+                    "The streaming wait was interrupted; the query was not stopped."
+                )
+
     def _stream(
         self, operation: _Operation, context: grpc.ServicerContext, last_response_id: str = ""
     ) -> Iterator[pb.ExecutePlanResponse]:
@@ -471,6 +647,8 @@ class _Service(rpc.SparkConnectServiceServicer):
         with self.lock:
             if operation.released:
                 context.abort(grpc.StatusCode.NOT_FOUND, "The retained result was released.")
+            if operation.status is not None:
+                context.abort_with_status(operation.status)
             if operation.error is not None:
                 context.abort(*operation.error)
             responses = operation.responses
@@ -545,10 +723,17 @@ class _Service(rpc.SparkConnectServiceServicer):
                         raise UnsupportedOperationError("The session is closed.")
                     with self.adapter_log.operation(request.session_id, request.operation_id):
                         self.adapter_log.logical_plan(request.plan)
-                        responses = self._execute(request)
+                        current: _Operation = operation
+                        responses = self._execute(
+                            request,
+                            lambda: self.released or current.released or not context.is_active(),
+                        )
                     with self.lock:
                         if not operation.released:
                             operation.responses = responses
+                except FabricStreamingQueryError as error:
+                    operation.error = _failure(error)
+                    operation.status = _streaming_status(error)
                 except FabricSparkError as error:
                     operation.error = _failure(error)
                 except Exception:
@@ -686,7 +871,13 @@ class _Service(rpc.SparkConnectServiceServicer):
             if level < 0:
                 raise UnsupportedOperationError("Schema tree depth must be non-negative.")
         with self._backend_operation(plan):
-            compiled = self._compile(plan.root)
+            compiled = self._compile(
+                plan.root,
+                allow_streaming_reads=(
+                    self.config.allow_streaming and kind in _STREAMING_ANALYSIS
+                    and contains_streaming_read(plan.root)
+                ),
+            )
             text = self.backend.analyze_dataframe(compiled, kind, mode, level=level)
         if len(text.encode("utf-8")) > self.config.max_result_bytes:
             raise FabricResultError("Analysis output exceeds the configured byte limit.")

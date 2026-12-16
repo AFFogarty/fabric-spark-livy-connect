@@ -12,9 +12,11 @@ groupBy/rollup/cube, explicit-value pivots, integer-bounded windows and native b
 CSV/JSON/Parquet/text reads of remote paths (including Fabric Files/... paths).
 Parameterless broadcast hints and multi-output explode/posexplode aliases are supported.
 Readers require an explicit built-in format; they never upload client files. Tail, schema
-dependent rewrites, streaming, non-default cast modes and
-grouping sets are rejected. Shape-changing relations deliberately stop ancestor
-column bindings: use columns from their immediate output instead of stale ancestors.
+dependent rewrites, non-default cast modes and grouping sets are rejected. Streaming
+reads and watermarks compile only with explicit allow_streaming_reads, which only the
+opt-in writeStream start and schema analysis paths set. Shape-changing relations
+deliberately stop ancestor column bindings: use columns from their immediate output
+instead of stale ancestors.
 Trusted serialized Python scalar and pandas/Arrow batch functions require explicit
 opt-in, bounded payloads and matching preinstalled remote runtime dependencies.
 """
@@ -59,6 +61,11 @@ from fabric.spark.livy.connect.results import parse_schema
 _MAX_BYTES = 256_000
 _MAX_DEPTH = 64
 _MAX_NODES = 4096
+_STREAMING_REJECTED = (
+    "Streaming reads are unsupported here. They require allow_streaming=True and can "
+    "only start a writeStream query or answer schema/isStreaming/explain analysis; "
+    "batch actions, writes, views, cache and checkpoints reject them."
+)
 _BINARY = {
     "and": "&",
     "or": "|",
@@ -359,6 +366,28 @@ def _named_table_options(options: Mapping[str, str]) -> dict[str, str]:
     return result
 
 
+def contains_streaming_read(relation: relations.Relation) -> bool:
+    """Report whether a plan reads a stream or sets a watermark, without compiling it."""
+    pending: list[Message] = [relation]
+    visited = 0
+    while pending:
+        message = pending.pop()
+        visited += 1
+        if visited > _MAX_NODES * 8:
+            # Compilation rejects plans this large; treat them as streaming to stay strict.
+            return True
+        if isinstance(message, relations.Read) and message.is_streaming:
+            return True
+        if isinstance(message, relations.WithWatermark):
+            return True
+        for descriptor, value in message.ListFields():
+            if descriptor.message_type is not None:
+                if descriptor.message_type.GetOptions().map_entry:
+                    continue
+                pending.extend(value if descriptor.is_repeated else [value])
+    return False
+
+
 def compile_dataframe(
     relation: relations.Relation, *, max_local_rows: int = DEFAULT_MAX_LOCAL_ROWS,
     max_local_bytes: int = DEFAULT_MAX_LOCAL_BYTES,
@@ -366,6 +395,7 @@ def compile_dataframe(
     max_python_udf_bytes: int = DEFAULT_MAX_PYTHON_UDF_BYTES,
     remote_relations: Mapping[str, str] | None = None,
     registered_python_udfs: frozenset[str] = frozenset(),
+    allow_streaming_reads: bool = False,
 ) -> DataFramePreview:
     """Validate all protocol semantics before returning any executable source."""
     compiler = _Compiler(
@@ -373,6 +403,7 @@ def compile_dataframe(
         allow_python_udfs=allow_python_udfs, max_python_udf_bytes=max_python_udf_bytes,
         remote_relations=remote_relations,
         registered_python_udfs=registered_python_udfs,
+        allow_streaming_reads=allow_streaming_reads,
     )
     compiler.validate_plan(relation)
     try:
@@ -418,9 +449,16 @@ class _Compiler:
         max_python_udf_bytes: int = DEFAULT_MAX_PYTHON_UDF_BYTES,
         remote_relations: Mapping[str, str] | None = None,
         registered_python_udfs: frozenset[str] = frozenset(),
+        allow_streaming_reads: bool = False,
     ) -> None:
         validate_local_limits(max_local_rows, max_local_bytes)
         validate_python_limits(allow_python_udfs, max_python_udf_bytes)
+        if type(allow_streaming_reads) is not bool:
+            raise ValueError("allow_streaming_reads must be a boolean.")
+        self.allow_streaming_reads = allow_streaming_reads
+        self.streaming_reads = 0
+        self.stream_tables: list[str] = []
+        self.stream_paths: list[str] = []
         self.allow_python_udfs = allow_python_udfs
         self.max_python_udf_bytes = max_python_udf_bytes
         self.remote_relations = MappingProxyType(dict(remote_relations or {}))
@@ -598,6 +636,7 @@ class _Compiler:
             "co_group_map",
             "cached_remote_relation",
             "ml_relation",
+            "with_watermark",
         }
         if kind not in supported:
             raise UnsupportedOperationError(f"Unsupported DataFrame relation: {kind}.")
@@ -649,8 +688,10 @@ class _Compiler:
             read = node.read
             _only(read, {"named_table", "data_source", "is_streaming"})
             if read.is_streaming:
-                raise UnsupportedOperationError("Streaming reads are unsupported.")
-            if read.HasField("data_source"):
+                if not self.allow_streaming_reads:
+                    raise UnsupportedOperationError(_STREAMING_REJECTED)
+                code = self.stream_read(read)
+            elif read.HasField("data_source"):
                 code = self.file_read(read.data_source)
             elif read.HasField("named_table"):
                 _only(read.named_table, {"unparsed_identifier", "options"})
@@ -667,6 +708,11 @@ class _Compiler:
                     "Unsupported read: a named table or native file source is required."
                 )
         elif kind == "sql":
+            if self.allow_streaming_reads:
+                raise UnsupportedOperationError(
+                    "SQL relations cannot be combined with streaming reads; build the "
+                    "static side with spark.table(...) or the DataFrame API."
+                )
             code = f"spark.sql({query_from_relation(node)!r})"
         elif kind == "range":
             value = node.range
@@ -685,6 +731,27 @@ class _Compiler:
             code, scope = self.join(node.join, depth)
         elif kind == "set_op":
             code = self.set_operation(node.set_op, depth)
+        elif kind == "with_watermark":
+            from fabric.spark.livy.connect.streaming import event_time_column, watermark_delay
+
+            watermark = node.with_watermark
+            _only(watermark, {"input", "event_time", "delay_threshold"})
+            if not self.allow_streaming_reads:
+                raise UnsupportedOperationError(
+                    "withWatermark is supported only on streaming DataFrames started with "
+                    "writeStream (allow_streaming=True)."
+                )
+            column = event_time_column(watermark.event_time)
+            delay = watermark_delay(watermark.delay_threshold)
+            source = self.relation(watermark.input, depth + 1)
+            input_scope = self.scopes[source]
+            scope = _Scope(
+                {key: list(items) for key, items in input_scope.bindings.items()},
+                {key: list(items) for key, items in input_scope.aliases.items()},
+                input_scope.join_condition,
+                set(input_scope.using),
+            )
+            code = f"{source}.withWatermark({column!r}, {delay!r})"
         else:
             value = getattr(node, kind)
             allowed = {
@@ -841,28 +908,71 @@ class _Compiler:
                     "Files/... paths are resolved by Fabric, not uploaded from the client."
                 )
         code = f"spark.read.format({value.format!r})"
-        # OSS sends schema="" for inference. JSON StructTypes must not be passed to
-        # classic .schema(str), whose string overload parses DDL, not JSON.
         if value.schema:
-            if value.schema.lstrip().startswith(("{", "[", '"')):
-                try:
-                    schema = parse_schema(value.schema)
-                except FabricResultError:
-                    raise UnsupportedOperationError(
-                        "Unsupported file reader JSON schema."
-                    ) from None
-                if not self.reader_schema_import:
-                    self.statements.append(
-                        "from pyspark.sql.types import StructType as _ReaderStructType"
-                    )
-                    self.reader_schema_import = True
-                code += f".schema(_ReaderStructType.fromJson({schema.jsonValue()!r}))"
-            else:
-                # Spark's schema parser consumes DDL as data, not a SQL statement.
-                code += f".schema({value.schema!r})"
+            code += self.reader_schema(value.schema)
         if options:
             code += f".options(**{options!r})"
         return code + (f".load({paths!r})" if paths else ".load()")
+
+    def reader_schema(self, text: str) -> str:
+        # OSS sends schema="" for inference. JSON StructTypes must not be passed to
+        # classic .schema(str), whose string overload parses DDL, not JSON.
+        if text.lstrip().startswith(("{", "[", '"')):
+            try:
+                schema = parse_schema(text)
+            except FabricResultError:
+                raise UnsupportedOperationError(
+                    "Unsupported file reader JSON schema."
+                ) from None
+            if not self.reader_schema_import:
+                self.statements.append(
+                    "from pyspark.sql.types import StructType as _ReaderStructType"
+                )
+                self.reader_schema_import = True
+            return f".schema(_ReaderStructType.fromJson({schema.jsonValue()!r}))"
+        # Spark's schema parser consumes DDL as data, not a SQL statement.
+        return f".schema({text!r})"
+
+    def stream_read(self, read: relations.Read) -> str:
+        """Compile an opt-in streaming source; Delta table providers are checked at start."""
+        from fabric.spark.livy.connect import streaming
+
+        self.streaming_reads += 1
+        if read.HasField("named_table"):
+            _only(read.named_table, {"unparsed_identifier", "options"})
+            name = streaming.stream_table_name(read.named_table.unparsed_identifier)
+            options = streaming.source_options(read.named_table.options, "delta")
+            self.stream_tables.append(name)
+            reader = "spark.readStream" + (f".options(**{options!r})" if options else "")
+            return f"{reader}.table({name!r})"
+        if not read.HasField("data_source"):
+            raise UnsupportedOperationError(
+                "Unsupported streaming read: a Delta table or native file source is required."
+            )
+        value = read.data_source
+        _only(value, {"format", "schema", "options", "paths"})
+        source_format = value.format.lower()
+        if source_format not in streaming.SOURCE_FORMATS:
+            raise UnsupportedOperationError(
+                "Streaming reads require an explicit delta, parquet, csv, json or text format."
+            )
+        if len(value.paths) != 1:
+            raise UnsupportedOperationError("Streaming file reads require exactly one remote path.")
+        path = streaming.remote_path(value.paths[0], "streaming source path")
+        options = streaming.source_options(value.options, source_format)
+        if source_format == "delta" and value.schema:
+            raise UnsupportedOperationError("Delta streaming sources do not accept a schema.")
+        if source_format in {"csv", "json", "parquet"} and not value.schema:
+            raise UnsupportedOperationError(
+                f"Streaming {source_format} sources require an explicit schema."
+            )
+        code = f"spark.readStream.format({source_format!r})"
+        if value.schema:
+            code += self.reader_schema(value.schema)
+        if options:
+            code += f".options(**{options!r})"
+        self.stream_paths.append(path)
+        return code + f".load({path!r})"
 
     def join(self, value: relations.Join, depth: int) -> tuple[str, _Scope]:
         _only(value, {"left", "right", "join_condition", "join_type", "using_columns"})

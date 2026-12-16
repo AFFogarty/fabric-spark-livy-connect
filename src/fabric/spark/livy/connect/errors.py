@@ -29,6 +29,19 @@ class FabricRemoteAnalysisError(FabricRemoteError):
         )
 
 
+class FabricStreamingQueryError(FabricRemoteError):
+    """A streaming query terminated with an exception; only Spark conditions are retained."""
+
+    def __init__(self, error_class: str | None, cause: str | None) -> None:
+        self.error_class = error_class
+        self.cause = cause
+        detail = f" [{cause}]" if cause else ""
+        super().__init__(
+            f"The remote streaming query failed{detail}. "
+            "See the Fabric Spark driver logs for full diagnostics."
+        )
+
+
 class FabricTimeoutError(FabricLivyError):
     """A finite execution or session deadline expired."""
 
