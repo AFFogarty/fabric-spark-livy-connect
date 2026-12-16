@@ -232,6 +232,7 @@ jobs:
           tests/test_livy_analytics.py tests/test_catalog.py tests/test_delta_sql.py
           tests/test_runtime_config.py
           tests/test_lifecycle.py tests/test_sql_show.py tests/test_materialized_views.py
+          tests/test_sql_passthrough.py
           tests/test_materialized_lake_views_example.py
           tests/test_materialized_lake_views_validation_example.py -q
 

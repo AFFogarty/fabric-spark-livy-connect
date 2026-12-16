@@ -21,12 +21,13 @@ $env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
 
 ### Current validation
 
-The `1.0.1.dev2` candidate adds Fabric materialized lake views, Delta history and
-version restore, partition overwrite mode, and recovery after confirmed read-result
-limit rejections. Promotion requires fresh installed-wheel SDK/custom qualification,
-the full hosted matrix, and separately authorized live validation. Results for the
-exact candidate belong in its review record; the earlier results below do not
-qualify these changes. The Microsoft Livy SDK remains `0.1.0.dev2`.
+The `1.0.1.dev3` candidate adds explicit `sql_passthrough=True` for otherwise
+unrecognized SQL, retaining the strict default, local denied-family checks,
+bounded results and eager execution without replay. It retains materialized lake
+views, Delta history/version restore, partition overwrite and read-limit recovery.
+Fresh installed-wheel SDK/custom and hosted results belong in its review record.
+Earlier live results do not qualify this new pass-through path; separately
+authorize any new billable validation. The Microsoft Livy SDK remains `0.1.0.dev2`.
 
 **Earlier recorded qualification, December 12, 2026:** the complete offline suite
 passed **3,868 tests** with SDK-required collection on Windows/Python **3.13.17**.
