@@ -300,6 +300,31 @@ SELECT/SHOW execution is lazy; schema/analysis and creation-time configuration r
 can contact Fabric before a display action. Unsupported syntax is rejected rather
 than rewritten. This validator is **not an authorization sandbox**.
 
+**SQL pass-through (opt-in).** With `FabricSparkSession(..., sql_passthrough=True)`,
+a statement that every local validator rejects is not refused: `spark.sql(...)`
+runs it verbatim in Fabric, eagerly and exactly once, as a possibly mutating
+command, and returns its materialized result within the normal result limits.
+This lets newer Fabric Spark SQL extensions and keywords, including materialized
+lake view syntax beyond the [documented subset](#fabric-materialized-lake-views),
+work without a connector release. Consequences:
+
+- Fabric, not the connector, parses and analyzes these statements. Errors arrive
+  as sanitized remote failures, which block further use of that client, instead
+  of local `UNIMPLEMENTED` rejections; unconfirmed outcomes are never retried.
+- Pass-through SHOW/SELECT-like statements execute at `spark.sql()` time, not lazily.
+- Parameterized SQL, NUL, `${...}` variable substitution, statements over 256 KB
+  and malformed `USE`/`CREATE SCHEMA` statements are still rejected locally.
+- These are **always** rejected locally, even with the opt-in:
+  `SET`/`RESET` (they would bypass the `spark.conf` allowlist below),
+  `CACHE`/`UNCACHE`/`CLEAR CACHE`, `ADD JAR|FILE|ARCHIVE`, class-based
+  `CREATE FUNCTION` (only SQL-bodied `name(params) ... RETURN ...` functions pass,
+  so `USING` resources never do), `EXECUTE IMMEDIATE`, `BEGIN ... END` compound statements,
+  and any `;` other than trailing ones or any SQL comment (`--`, `/*`), even inside
+  a literal. Comments are refused because Spark's lexer and the local tokenizer
+  end them differently, which could otherwise hide a denied statement.
+
+Without the opt-in (the default), unsupported syntax is rejected locally.
+
 `show()` uses Spark's remote formatter and returns a framed display string.
 Typed actions instead return bounded Arrow batches with the original Spark schema,
 preserving supported nested, decimal, binary, temporal, nullability, and metadata
@@ -372,7 +397,8 @@ it, so `isModifiable` reports `False` for it and that check is skipped for this 
 A failed or unconfirmed update blocks further use of that client,
 just like other mutations; close it instead of replaying or attempting a reset.
 Changing arbitrary Hadoop, credential, extension or result-transport settings,
-and general SQL `SET` commands, are not enabled.
+and general SQL `SET` commands, are not enabled; the opt-in
+[SQL pass-through](#dataframe-api-equivalent) also keeps `SET`/`RESET` rejected.
 
 ### Views and table lifecycle
 
@@ -467,6 +493,11 @@ schema-enabled lakehouse. Before creating a view with `REFRESH_HINT`, set
 `spark.conf.set("spark.materialized.lake.views.dv.auto.create.enabled", "true")`.
 For incremental refresh, enable change data feed on source tables with
 `ALTER TABLE ... SET TBLPROPERTIES (delta.enableChangeDataFeed = true)`.
+
+MLV statements outside this grammar, such as newer clauses, refresh modes or
+undocumented OneLake_Files options, are rejected locally with an MLV-specific error.
+With the opt-in [SQL pass-through](#dataframe-api-equivalent)
+(`sql_passthrough=True`), they run in Fabric, which accepts or rejects them.
 
 PySpark `@fmlv` decorator definitions are not available: Fabric re-executes their
 defining notebook during lineage refresh. Refresh schedules, execution definitions

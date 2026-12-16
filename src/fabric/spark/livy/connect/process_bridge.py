@@ -167,6 +167,7 @@ def _decode_request(
             max_remote_plan_bytes=_integer(config["max_remote_plan_bytes"]),
             allow_python_udfs=_boolean(config["allow_python_udfs"]),
             max_python_udf_bytes=_integer(config["max_python_udf_bytes"]),
+            sql_passthrough=_boolean(config["sql_passthrough"]),
             session_timeout=_number(config["session_timeout"]),
             execution_timeout=_number(config["execution_timeout"]),
             request_timeout=_number(config["request_timeout"]),

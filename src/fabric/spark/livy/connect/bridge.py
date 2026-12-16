@@ -41,6 +41,7 @@ from fabric.spark.livy.connect.errors import (
 from fabric.spark.livy.connect.lifecycle import compile_lifecycle_sql, compile_view_command
 from fabric.spark.livy.connect.materialized_views import compile_materialized_view_sql
 from fabric.spark.livy.connect.ml import MlHelper, compile_ml_helper, ml_helper_result
+from fabric.spark.livy.connect.passthrough import compile_passthrough_sql
 from fabric.spark.livy.connect.query import (
     is_sql_write_candidate,
     query_from_relation,
@@ -320,19 +321,35 @@ class _Service(rpc.SparkConnectServiceServicer):
                     if namespace.database is not None:
                         self.default_schema = namespace.database
                 else:
-                    lifecycle = compile_lifecycle_sql(query)
-                    if lifecycle is None:
-                        lifecycle = compile_materialized_view_sql(query)
-                    if lifecycle is not None:
-                        result = self.backend.collect_catalog(CatalogPlan(
-                            lifecycle.statements, lifecycle.result,
-                            apply_default_schema=True, write=True,
-                        ))
+                    plan: CatalogPlan | None = None
+                    write_query: str | None = None
+                    # Only local validation may fall back to pass-through; execution
+                    # happens once below, so a failed write is never replayed. With
+                    # the sql_passthrough opt-in, MLV statements the grammar rejects
+                    # fall back too; otherwise every rejection here is final.
+                    try:
+                        lifecycle = compile_lifecycle_sql(query)
+                        if lifecycle is None:
+                            lifecycle = compile_materialized_view_sql(query)
+                        if lifecycle is not None:
+                            plan = CatalogPlan(
+                                lifecycle.statements, lifecycle.result,
+                                apply_default_schema=True, write=True,
+                            )
+                        else:
+                            if not is_sql_write_candidate(query):
+                                raise read_error
+                            validate_sql_write(query)
+                            write_query = query
+                    except UnsupportedOperationError:
+                        if not self.config.sql_passthrough:
+                            raise
+                        plan = compile_passthrough_sql(query)
+                    if write_query is not None:
+                        result = self.backend.execute_sql_write(write_query)
                     else:
-                        if not is_sql_write_candidate(query):
-                            raise read_error
-                        validate_sql_write(query)
-                        result = self.backend.execute_sql_write(query)
+                        assert plan is not None
+                        result = self.backend.collect_catalog(plan)
                 if (
                     not 0 <= result.row_count <= self.config.max_result_rows
                     or len(result.arrow) > self.config.max_result_bytes

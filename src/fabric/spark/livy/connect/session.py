@@ -38,6 +38,9 @@ class FabricSparkSession(SparkSession):
     Supply authentication settings explicitly; they are not read from the environment.
     Debugger-safe mode runs the bridge in a separate, non-debugged local process.
     Register as the default and thread-local active Connect session when unset.
+    Spark SQL outside the validated subset is rejected locally unless
+    sql_passthrough=True, which runs it verbatim in Fabric (eagerly, once);
+    security-sensitive statement families stay rejected even then.
     """
 
     def __init__(
@@ -76,6 +79,7 @@ class FabricSparkSession(SparkSession):
         max_local_bytes: int = 1_048_576,
         debugger_safe: bool | None = None,
         livy_client: str = "sdk",
+        sql_passthrough: bool = False,
     ) -> None:
         if debugger_safe is None:
             debugger_safe = os.getenv("FABRIC_DEBUGGER_SAFE_MODE", "").strip().lower() == "true"
@@ -83,6 +87,7 @@ class FabricSparkSession(SparkSession):
             raise ValueError("debugger_safe must be boolean.")
         config = FabricConfig(
             livy_client=livy_client,
+            sql_passthrough=sql_passthrough,
             workspace_id=workspace_id,
             lakehouse_id=lakehouse_id,
             default_schema=default_schema,
