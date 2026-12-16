@@ -285,7 +285,7 @@ def test_injection_attempts_in_validated_positions_are_rejected(
     f"10 minutes{INJECTION}", "10 minutes\n", "10 minutes'", "010 minutes", "0 seconds",
     "10  minutes", "1000000 days", "10 weeks", "10 MINUTES", "-1 seconds", "1e3 seconds",
     "9" * 100_000 + " minutes",
-])
+], ids=lambda delay: delay[:80])
 def test_watermark_delay_is_anchored_and_bounded(plans: SparkSession, delay: str) -> None:
     with pytest.raises(UnsupportedOperationError, match="withWatermark requires a delay"):
         watermark_delay(delay)
@@ -321,7 +321,7 @@ def test_watermark_delay_boundaries_accept(delay: str) -> None:
     (lambda value: remote_path(value, "path"), "~/data"),
     (lambda value: source_options({value: "1"}, "delta"), "a" * 100_000),
     (lambda value: source_options({"maxFilesPerTrigger": value}, "delta"), "1" * 100_000),
-])
+], ids=lambda value: value[:80] if isinstance(value, str) else None)
 def test_long_and_near_miss_inputs_fail_fast(check: Callable[[str], Any], value: str) -> None:
     started = time.perf_counter()
     with pytest.raises(UnsupportedOperationError):

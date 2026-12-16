@@ -21,12 +21,14 @@ $env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
 
 ### Current validation
 
-The `1.0.1.dev3` candidate adds explicit `sql_passthrough=True` for otherwise
-unrecognized SQL, retaining the strict default, local denied-family checks,
-bounded results and eager execution without replay. It retains materialized lake
-views, Delta history/version restore, partition overwrite and read-limit recovery.
+The `1.0.1.dev4` candidate adds opt-in `allow_streaming=True` for finite
+`availableNow`/`once` Structured Streaming on dedicated sessions. Streaming remains
+disabled by default and incompatible with HC; SQL streaming relations stay
+rejected, including with SQL pass-through enabled. It retains strict SQL defaults,
+bounded results, no uncertain-write replay and the earlier batch/MLV capabilities.
 Fresh installed-wheel SDK/custom and hosted results belong in its review record.
-Earlier live results do not qualify this new pass-through path; separately
+Contributor-reported SDK live results are recorded in the streaming PR, not
+reclassified as maintainer qualification of the refreshed wheel. Separately
 authorize any new billable validation. The Microsoft Livy SDK remains `0.1.0.dev2`.
 
 **Earlier recorded qualification, December 12, 2026:** the complete offline suite
