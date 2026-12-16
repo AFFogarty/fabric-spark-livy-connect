@@ -38,7 +38,7 @@ _SPACE = r"(?:\s|--[^\r\n]*(?:\r?\n|$)|/\*(?:[^*]|\*(?!/))*\*/)"
 _PREFIX = re.compile(
     rf"^{_SPACE}*(?:CREATE{_SPACE}+"
     rf"(?:(?:OR|REPLACE|GLOBAL|TEMPORARY|TEMP){_SPACE}+)*VIEW\b"
-    rf"|DROP{_SPACE}+(?:VIEW|TABLE)\b|ALTER{_SPACE}+TABLE\b|TRUNCATE{_SPACE}+TABLE\b)",
+    rf"|DROP{_SPACE}+(?:VIEW|TABLE)\b|(?:ALTER|TRUNCATE|RESTORE){_SPACE}+TABLE\b)",
     re.IGNORECASE,
 )
 
@@ -53,6 +53,7 @@ def compile_lifecycle_sql(query: str) -> DataFramePreview | None:
     SET TBLPROPERTIES and UNSET TBLPROPERTIES [IF EXISTS]. Column rename/drop
     are top-level only; DROP accepts an optional parenthesized list, not IF EXISTS.
     TRUNCATE TABLE is whole-table only.
+    RESTORE TABLE accepts TO VERSION AS OF with a nonnegative signed-64-bit version.
     Property keys/values are bounded scalars; storage/provider overrides fail.
     Spark performs catalog/provider capability checks and semantic analysis.
     """
@@ -271,6 +272,29 @@ class _LifecycleParser:
         elif self.take("TRUNCATE"):
             self.require("TABLE")
             self.identifier()
+        elif self.take("RESTORE"):
+            self.require("TABLE")
+            self.identifier()
+            self.require("TO")
+            if self.index < len(self.tokens) and (
+                self.tokens[self.index].token_type == TokenType.VERSION_SNAPSHOT
+            ):
+                token = self.tokens[self.index]
+                raw = self.source[token.start:token.end + 1]
+                if not re.fullmatch(r"VERSION\s+AS\s+OF", raw, re.IGNORECASE):
+                    self.fail()
+                self.index += 1
+            else:
+                self.require("VERSION")
+                self.require("AS")
+                self.require("OF")
+            if self.index >= len(self.tokens):
+                self.fail()
+            token = self.tokens[self.index]
+            raw = self.source[token.start:token.end + 1]
+            if not re.fullmatch(r"[0-9]{1,19}", raw) or int(raw) > 2**63 - 1:
+                self.fail()
+            self.index += 1
         elif self.take("ALTER"):
             self.require("TABLE")
             self.identifier()

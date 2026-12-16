@@ -12,6 +12,7 @@ from uuid import uuid4
 import pyarrow as pa
 import pytest
 from dotenv import dotenv_values
+from pyspark.errors import PySparkException
 from pyspark.sql.connect import functions as F
 
 from fabric.spark.livy.connect import FabricSparkSession
@@ -142,6 +143,55 @@ def test_live_local_types_and_limits(target: WriteTarget) -> None:
     with pytest.raises(FabricSparkError):
         spark.createDataFrame([("x" * 1_048_576,)], ["value"])
     assert spark.createDataFrame([(i,) for i in range(10_000)], ["id"]).count() == 10_000
+
+
+def test_live_read_limit_rejection_keeps_session_usable(target: WriteTarget) -> None:
+    spark = target.spark
+    with pytest.raises(PySparkException, match="max_result_rows"):
+        spark.range(15_000).collect()
+    assert spark.sql("SELECT 1 AS usable").collect()[0].usable == 1
+    assert spark.range(2).count() == 2
+
+
+def test_live_delta_history_and_restore(target: WriteTarget) -> None:
+    spark, name = target.spark, target.table()
+    spark.sql(f"CREATE TABLE {name} (id INT, label STRING) USING delta")
+    spark.sql(f"INSERT INTO {name} VALUES (1, 'a'), (2, 'b')")
+    original = spark.sql(f"DESCRIBE HISTORY {name} LIMIT 1").collect()[0]
+    assert isinstance(original.timestamp, datetime)
+    assert isinstance(original.operationParameters, dict)
+    spark.sql(f"DELETE FROM {name} WHERE id = 2")
+    assert [row.id for row in spark.table(name).collect()] == [1]
+    result = spark.sql(f"RESTORE TABLE {name} TO VERSION AS OF {original.version}")
+    expected = [(1, "a"), (2, "b")]
+    assert [tuple(row) for row in spark.table(name).orderBy("id").collect()] == expected
+    assert len(result.collect()) == 1
+    assert len(result.collect()) == 1
+    history = spark.sql(f"DESC HISTORY {name}").collect()
+    assert sum(row.operation == "RESTORE" for row in history) == 1
+    assert [tuple(row) for row in spark.table(name).orderBy("id").collect()] == expected
+
+
+def test_live_dynamic_and_static_partition_overwrite(target: WriteTarget) -> None:
+    spark, name = target.spark, target.table()
+    key = "spark.sql.sources.partitionOverwriteMode"
+    spark.sql(
+        f"CREATE TABLE {name} (id INT, name STRING, amount DOUBLE) "
+        "USING delta PARTITIONED BY (name)"
+    )
+    spark.sql(f"INSERT INTO {name} VALUES (1, 'a', 10.0), (2, 'b', 20.0)")
+    assert spark.conf.isModifiable(key)
+    spark.conf.set(key, "dynamic")
+    assert spark.conf.get(key).casefold() == "dynamic"
+    spark.sql(f"INSERT OVERWRITE TABLE {name} SELECT 22, 'b', 220.0")
+    assert [tuple(row) for row in spark.table(name).orderBy("name").collect()] == [
+        (1, "a", 10.0), (22, "b", 220.0),
+    ]
+    spark.conf.set(key, "static")
+    spark.sql(f"INSERT OVERWRITE TABLE {name} SELECT 33, 'c', 330.0")
+    assert [tuple(row) for row in spark.table(name).collect()] == [(33, "c", 330.0)]
+    spark.conf.unset(key)
+    assert spark.conf.get(key).casefold() in {"static", "dynamic"}
 
 
 def test_live_v1_modes_and_insert(target: WriteTarget) -> None:

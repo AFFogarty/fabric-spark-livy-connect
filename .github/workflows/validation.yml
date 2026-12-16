@@ -226,7 +226,14 @@ jobs:
           python -I -c "from importlib.metadata import distributions; assert 'microsoft-fabric-livy' not in {d.metadata['Name'] for d in distributions()}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise custom transport, worker, reuse and missing-SDK contracts
-        run: python -m pytest tests/test_livy.py tests/test_process_bridge.py tests/test_session.py tests/test_session_reuse.py tests/test_sdk_service.py -q
+        run: >-
+          python -m pytest tests/test_livy.py tests/test_process_bridge.py
+          tests/test_session.py tests/test_session_reuse.py tests/test_sdk_service.py
+          tests/test_livy_analytics.py tests/test_catalog.py tests/test_delta_sql.py
+          tests/test_runtime_config.py
+          tests/test_lifecycle.py tests/test_sql_show.py tests/test_materialized_views.py
+          tests/test_materialized_lake_views_example.py
+          tests/test_materialized_lake_views_validation_example.py -q
 
   static:
     name: Ruff and mypy (Python 3.13)
@@ -261,7 +268,7 @@ jobs:
           python -m mypy src/fabric/spark/livy/connect tools/log_dashboard.py
           examples/high_concurrency_extended.py examples/catalog_discovery.py
           examples/milestone1_analytics.py examples/milestone2_3_analytics.py
-          examples/stateless_ml.py hatch_build.py
+          examples/stateless_ml.py examples/materialized_lake_views_validation.py hatch_build.py
 
   audit:
     name: Runtime dependency advisory audit (Python 3.13, Linux)

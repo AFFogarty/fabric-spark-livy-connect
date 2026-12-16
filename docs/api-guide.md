@@ -36,7 +36,7 @@ remote runtimes.
 | [Catalog and namespaces](#catalog-discovery) | Discover logical Fabric schemas, tables, views, columns and functions; use SQL `SHOW`/`DESCRIBE`, existence checks and namespace selection/setup |
 | [Remote file readers](advanced-usage.md#remote-file-readers) | Read CSV, JSON, Parquet and text with schemas, inference, options and multiple remote paths |
 | [Small local DataFrames](#small-local-dataframes) | Create DataFrames from Python, pandas, NumPy or Arrow data, with configurable row/byte limits |
-| [Session SQL settings](#session-scoped-sql-settings) | Get/set/unset six supported settings, including shuffle partitions, adaptive execution, broadcast threshold, timezone, ANSI mode and the materialized lake view refresh-hint setting |
+| [Session SQL settings](#session-scoped-sql-settings) | Get/set/unset seven supported settings, including partition overwrite mode and the materialized lake view refresh-hint setting |
 | [Views and table lifecycle](#views-and-table-lifecycle) | Create/replace/drop views; rename, alter or truncate tables; manage supported columns and table properties |
 | [Materialized lake views](#fabric-materialized-lake-views) | Create table-based or OneLake file-ingesting Fabric materialized lake views with constraints, refresh hints, partitions and properties; refresh, rename, drop, list and show their definitions |
 | [Batch writes](#batch-writes) | Use V1/V2 writers, merge and SQL writes for supported remote tables and file formats |
@@ -208,6 +208,7 @@ Supported read-only metadata commands include:
 | --- | --- |
 | `SHOW CATALOGS`, `SHOW SCHEMAS`, `SHOW DATABASES`, `SHOW NAMESPACES` | `LIKE 'pattern'`; schema/database/namespace listings do not accept `IN`/`FROM` in this subset |
 | `DESCRIBE [TABLE] table`, `DESC [TABLE] table` | Basic table description, including qualified/quoted names; no modifiers or column/partition descriptions |
+| `DESCRIBE HISTORY table`, `DESC HISTORY table` | Delta history, optionally `LIMIT n` with a nonnegative 32-bit integer |
 | `SHOW TABLES`, `SHOW VIEWS` | `IN`/`FROM namespace`, `LIKE 'pattern'` |
 | `SHOW COLUMNS IN table` | `FROM` synonym and separate `IN`/`FROM namespace |
 | `SHOW CREATE TABLE table` | `AS SERDE`, when supported by the table/provider |
@@ -317,7 +318,7 @@ compatibility requests; they do not expand the supported data-transfer paths.
 The local bridge advertises immutable plan-compression settings: threshold
 `-1` and algorithm `NONE`. Plans remain uncompressed and subject to the existing
 validation and size bounds. These compatibility reads are separate from the
-six mutable session SQL settings.
+seven mutable session SQL settings.
 
 ## Analytics, session settings and views
 
@@ -351,6 +352,7 @@ The standard `spark.conf.get`, `set`, `unset` and `isModifiable` APIs support:
 | `spark.sql.autoBroadcastJoinThreshold` | Integer bytes, from `-1` (disabled) through the signed 64-bit maximum |
 | `spark.sql.session.timeZone` | Non-empty timezone string; Spark validates the zone |
 | `spark.sql.ansi.enabled` | Boolean |
+| `spark.sql.sources.partitionOverwriteMode` | `static` or `dynamic`, case-insensitive; dynamic `INSERT OVERWRITE` retains untouched partitions |
 | `spark.materialized.lake.views.dv.auto.create.enabled` | Boolean; Fabric requires `true` before creating a [materialized lake view](#fabric-materialized-lake-views) with `REFRESH_HINT` |
 
 ```python
@@ -403,6 +405,9 @@ The persistent SQL lifecycle subset includes:
   `UNSET TBLPROPERTIES [IF EXISTS] (...)`. Properties that override providers,
   locations, paths, ownership, connections, SQL configuration or options are rejected.
 - `TRUNCATE TABLE name`.
+- `RESTORE TABLE name TO VERSION AS OF n`, with a nonnegative signed-64-bit
+  version. Delta history is available through lazy `DESCRIBE HISTORY name [LIMIT n]`
+  metadata reads. Timestamp-based RESTORE and other RESTORE options are not enabled.
 
 These operations execute eagerly, once per retained operation, and return
 materialized results rather than side-effecting SQL plans. They honor the effective

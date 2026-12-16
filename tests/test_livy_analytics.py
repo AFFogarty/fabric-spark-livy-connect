@@ -12,12 +12,15 @@ from typing import Any
 import pyarrow as pa
 import pytest
 import requests
+from pyspark.errors import PySparkException
+from pyspark.sql.connect.session import SparkSession
 from pyspark.sql.pandas.types import to_arrow_schema
 from pyspark.sql.types import IntegerType, NullType, StructField, StructType
 from test_livy import Response, ready
 from test_livy import setup as setup
 from test_results import typed_fixture
 
+from fabric.spark.livy.connect.bridge import LocalBridge
 from fabric.spark.livy.connect.dataframe import DataFramePreview
 from fabric.spark.livy.connect.errors import (
     FabricLivyError,
@@ -218,11 +221,12 @@ def test_case_sensitive_and_duplicate_field_names_are_preserved(setup: Any) -> N
     ("Fabric schema exceeds the configured byte limit", "max_result_bytes"),
     ("Fabric Arrow stream exceeds the configured byte limit", "max_result_bytes"),
 ])
+@pytest.mark.parametrize("state", ["available", "error"])
 def test_controlled_remote_overflow_has_explicit_safe_error(
-    setup: Any, message: str, limit: str,
+    setup: Any, message: str, limit: str, state: str,
 ) -> None:
     ready(setup, Response({
-        "state": "available",
+        "state": state,
         "output": {
             "status": "error", "ename": "ValueError", "evalue": message,
             "traceback": ["private remote values must not appear"],
@@ -231,7 +235,89 @@ def test_controlled_remote_overflow_has_explicit_safe_error(
     with pytest.raises(FabricResultError, match=limit) as error:
         setup.client.collect_dataframe(PLAN)
     assert "private" not in str(error.value)
+    assert not setup.client._failed
+    assert setup.transport.methods() == ["POST", "GET", "POST", "GET"]
+    frame = Frame(StructType([StructField("x", IntegerType())]), [{"x": 1}])
+    setup.transport.events.extend([
+        Response({"state": "idle"}), Response({"id": 1}), remote(fake_spark(frame)),
+    ])
+    assert setup.client.collect_dataframe(PLAN).row_count == 1
+    assert not setup.client._uncertain
+    assert not setup.client._recovery_pending
+    assert sum(url.endswith("/sessions") for _, url, _ in setup.transport.calls) == 1
+
+
+def test_real_client_can_collect_after_read_limit_rejection(setup: Any) -> None:
+    frame = Frame(StructType([StructField("x", IntegerType())]), [{"x": 1}])
+    spark_runtime = fake_spark(frame)
+    spark_runtime.sql = lambda query: frame
+    ready(setup, Response({
+        "state": "available",
+        "output": {
+            "status": "error", "ename": "ValueError",
+            "evalue": "Fabric result exceeds the configured row limit",
+        },
+    }), Response({"state": "idle"}), Response({"id": 1}),
+        remote(spark_runtime), Response({"state": "idle"}), Response({"id": 2}),
+        remote(spark_runtime), Response({}))
+    bridge = LocalBridge(setup.client, setup.config)
+    spark = SparkSession(bridge.connection)
+    try:
+        with pytest.raises(PySparkException, match="max_result_rows"):
+            spark.range(15000).collect()
+        assert spark.sql("SELECT 1 AS x").collect()[0].x == 1
+    finally:
+        spark.stop()
+        bridge.close()
+    assert not setup.transport.events
+    assert setup.transport.methods().count("POST") == 4
+
+
+@pytest.mark.parametrize("bad", [
+    "running", "missing-state", "statement-truncated", "output-truncated",
+    "statement-isTruncated", "output-isTruncated", "metadata",
+])
+def test_incomplete_or_non_limit_errors_still_poison_client(setup: Any, bad: str) -> None:
+    output: dict[str, Any] = {
+        "status": "error", "ename": "ValueError",
+        "evalue": "Fabric result exceeds the configured row limit",
+    }
+    statement: dict[str, Any] = {"state": "available", "output": output}
+    if bad == "running":
+        statement["state"] = "running"
+    elif bad == "missing-state":
+        statement.pop("state")
+    elif bad == "metadata":
+        output["evalue"] = "Fabric catalog metadata is invalid"
+    else:
+        container, key = bad.split("-")
+        (statement if container == "statement" else output)[key] = True
+    ready(setup, Response(statement))
+    with pytest.raises(FabricResultError):
+        setup.client.collect_dataframe(PLAN)
     assert setup.client._failed
+    with pytest.raises(FabricLivyError, match="prior operation failed"):
+        setup.client.collect_dataframe(PLAN)
+    assert setup.transport.methods() == ["POST", "GET", "POST", "GET"]
+
+
+@pytest.mark.parametrize("message", [
+    "Fabric result exceeds the configured row limit",
+    "Fabric result exceeds the configured byte limit",
+    "Fabric schema exceeds the configured byte limit",
+    "Fabric Arrow stream exceeds the configured byte limit",
+])
+def test_write_result_limit_remains_uncertain_and_never_replayed(
+    setup: Any, message: str,
+) -> None:
+    ready(setup, Response({
+        "state": "available",
+        "output": {"status": "error", "ename": "ValueError", "evalue": message},
+    }))
+    with pytest.raises(FabricUnknownOutcomeError, match="write outcome"):
+        setup.client.execute_sql_write("INSERT INTO target SELECT 1")
+    with pytest.raises(FabricUnknownOutcomeError, match="prior operation"):
+        setup.client.execute_sql_write("INSERT INTO target SELECT 1")
     assert setup.transport.methods() == ["POST", "GET", "POST", "GET"]
 
 

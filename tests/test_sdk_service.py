@@ -192,6 +192,42 @@ def test_environment_and_bounded_arrow_are_unchanged(sdk: Any) -> None:
     ]) == {"id": WORKSPACE}
 
 
+@pytest.mark.parametrize("high_concurrency", [False, True])
+@pytest.mark.parametrize("write", [False, True])
+@pytest.mark.parametrize("message", [
+    "Fabric result exceeds the configured row limit",
+    "Fabric result exceeds the configured byte limit",
+    "Fabric schema exceeds the configured byte limit",
+    "Fabric Arrow stream exceeds the configured byte limit",
+])
+def test_sdk_limit_recovery_is_read_only_without_resubmission(
+    sdk: Any, high_concurrency: bool, write: bool, message: str,
+) -> None:
+    sdk.client._config = replace(sdk.config, high_concurrency=high_concurrency)
+    (hc_ready if high_concurrency else ready)(sdk, Response({
+        "state": "available",
+        "output": {"status": "error", "ename": "ValueError", "evalue": message},
+    }))
+    if write:
+        with pytest.raises(FabricUnknownOutcomeError, match="write outcome"):
+            sdk.client.execute_sql_write("INSERT INTO target SELECT 1")
+        with pytest.raises(FabricUnknownOutcomeError, match="prior operation"):
+            show(sdk)
+    else:
+        with pytest.raises(FabricResultError):
+            sdk.client.collect_dataframe(PLAN)
+        if not high_concurrency:
+            sdk.transport.events.append(Response({"state": "idle"}))
+        sdk.transport.events.extend([Response({"id": 1}), available])
+        assert show(sdk) == TABLE
+        assert not sdk.client._failed
+        assert not sdk.client._recovery_pending
+    assert sum(
+        method == "POST" and url.endswith("/statements")
+        for method, url, _ in sdk.transport.calls
+    ) == (1 if write else 2)
+
+
 def test_write_runs_once_with_validated_acknowledgement(sdk: Any) -> None:
     writes: list[str] = []
     ready(sdk, remote(SimpleNamespace(write_once=lambda: writes.append("write"))))

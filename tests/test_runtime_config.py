@@ -64,6 +64,9 @@ def runtime() -> NamespaceSpark:
     ("spark.sql.autoBroadcastJoinThreshold", "10485760"),
     ("spark.sql.session.timeZone", "America/Los_Angeles"),
     ("spark.materialized.lake.views.dv.auto.create.enabled", "true"),
+    ("spark.sql.sources.partitionOverwriteMode", "static"),
+    ("spark.sql.sources.partitionOverwriteMode", "dynamic"),
+    ("spark.sql.sources.partitionOverwriteMode", "DYNAMIC"),
 ])
 def test_supported_config_round_trip(setup: Any, key: str, value: str) -> None:
     remote = runtime()
@@ -90,6 +93,10 @@ def test_supported_config_round_trip(setup: Any, key: str, value: str) -> None:
     ("spark.hadoop.secret", "secret"),
     ("spark.sql.extensions", "custom.Class"),
     ("spark.sql.session.localRelationCacheThreshold", "0"),
+    ("spark.sql.sources.partitionOverwriteMode", "overwrite"),
+    ("spark.sql.sources.partitionOverwriteMode", "true"),
+    ("spark.sql.sources.partitionOverwriteMode", " dynamic"),
+    ("spark.sql.sources.partitionOverwriteMode", "dynamic "),
 ])
 def test_invalid_updates_fail_before_livy(setup: Any, key: str, value: str) -> None:
     bridge = LocalBridge(setup.client, setup.config)

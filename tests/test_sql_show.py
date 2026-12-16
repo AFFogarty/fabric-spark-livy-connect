@@ -42,6 +42,8 @@ SUPPORTED = [
     "DESCRIBE TABLE `database`",
     "DESCRIBE `work.space`.`my lake`.`t``1`;",
     "/* metadata */ DeSc /* table */ TABLE `select`; -- end",
+    "DESCRIBE HISTORY dbo.some_table",
+    "DESC HISTORY `work.space`.`my lake`.`t``1` LIMIT 1;",
     "SHOW TABLES",
     "SHOW SCHEMAS LIKE '*sf100'",
     "SHOW DATABASES LIKE 'lake.*|other.*'",
@@ -316,6 +318,7 @@ def test_typed_metadata_schema_actions_and_transforms(
 @pytest.mark.parametrize("query", [
     "SHOW CATALOGS", "SHOW SCHEMAS", "SHOW DATABASES", "SHOW TABLES IN lake.sf100",
     "SHOW NAMESPACES", "DESCRIBE TABLE lake.sf100.t", "DESC lake.sf100.t",
+    "DESCRIBE HISTORY lake.sf100.t", "DESC HISTORY lake.sf100.t LIMIT 1",
     "SHOW VIEWS IN lake.sf100", "SHOW COLUMNS IN lake.sf100.t",
     "SHOW CREATE TABLE lake.sf100.t AS SERDE", "SHOW TBLPROPERTIES lake.sf100.t ('comment')",
     "SHOW PARTITIONS lake.sf100.t PARTITION (year=2025)", "SHOW SYSTEM FUNCTIONS LIKE 'abs'",

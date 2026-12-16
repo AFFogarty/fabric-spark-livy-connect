@@ -33,6 +33,7 @@ from .errors import (
     FabricRemoteAnalysisError,
     FabricRemoteError,
     FabricResultError,
+    FabricResultLimitError,
     FabricSparkError,
     FabricTimeoutError,
     FabricUnknownOutcomeError,
@@ -75,15 +76,7 @@ _REMOTE_ERROR_SUMMARIES = {
     "SparkRuntimeException": "The Spark computation failed during execution.",
     "StreamingQueryException": "The remote streaming query failed.",
 }
-_CONTROLLED_RESULT_ERRORS = {
-    **PYTHON_CONTROLLED_ERRORS,
-    "Fabric Python UDF registration name already exists":
-        "Python UDF registration cannot replace a pre-existing remote function. "
-        "Choose a new name or replace a function registered by this adapter session.",
-    "Fabric catalog metadata is invalid":
-        "The remote catalog returned invalid metadata.",
-    "Fabric catalog namespace metadata is invalid":
-        "The remote catalog returned invalid or inconsistent logical namespace metadata.",
+_RESULT_LIMIT_ERRORS = {
     "Fabric result exceeds the configured row limit":
         "The remote typed result exceeds max_result_rows; no rows were returned.",
     "Fabric result exceeds the configured byte limit":
@@ -92,6 +85,17 @@ _CONTROLLED_RESULT_ERRORS = {
         "The remote result schema exceeds max_result_bytes; no result was returned.",
     "Fabric Arrow stream exceeds the configured byte limit":
         "The remote Arrow stream exceeds max_result_bytes; no rows were returned.",
+}
+_CONTROLLED_RESULT_ERRORS = {
+    **PYTHON_CONTROLLED_ERRORS,
+    **_RESULT_LIMIT_ERRORS,
+    "Fabric Python UDF registration name already exists":
+        "Python UDF registration cannot replace a pre-existing remote function. "
+        "Choose a new name or replace a function registered by this adapter session.",
+    "Fabric catalog metadata is invalid":
+        "The remote catalog returned invalid metadata.",
+    "Fabric catalog namespace metadata is invalid":
+        "The remote catalog returned invalid or inconsistent logical namespace metadata.",
 }
 _T = TypeVar("_T")
 
@@ -672,6 +676,11 @@ class LivyClient:
                 raise
             except FabricSparkError as error:
                 if (
+                    isinstance(error, FabricResultLimitError)
+                    and submitted and not write and not self._uncertain
+                ):
+                    raise
+                if (
                     isinstance(error, FabricRemoteAnalysisError) and error.terminal
                     and submitted and not write and not self._uncertain
                     and not self._config.allow_python_udfs and not self._state_touched
@@ -1099,6 +1108,14 @@ class LivyClient:
                 self._hc_statement_path = None
             output = statement.get("output")
             if isinstance(output, dict) and output.get("status") in ("error", "cancelled"):
+                terminal = (
+                    isinstance(state, str) and state in {"available", "error"}
+                    and all(
+                        container.get(key) in (None, False)
+                        for container in (statement, output)
+                        for key in ("truncated", "isTruncated")
+                    )
+                )
                 if (
                     output.get("status") == "error"
                     and output.get("ename") == "ValueError"
@@ -1111,6 +1128,8 @@ class LivyClient:
                         or marker == "Fabric Python UDF registration name already exists"
                     ):
                         raise FabricPythonError(_CONTROLLED_RESULT_ERRORS[marker])
+                    if marker in _RESULT_LIMIT_ERRORS and terminal:
+                        raise FabricResultLimitError(_RESULT_LIMIT_ERRORS[marker])
                     raise FabricResultError(_CONTROLLED_RESULT_ERRORS[marker])
                 value = output.get("evalue")
                 name = output.get("ename")
@@ -1122,14 +1141,6 @@ class LivyClient:
                     # Only the allowlisted condition is retained, never SQL, names or parameters.
                     match = re.match(r"\[([A-Z_]+(?:\.[A-Z_]+)?)\]", value[:128])
                     if match and match[1] in _ANALYSIS_ERRORS:
-                        terminal = (
-                            isinstance(state, str) and state in {"available", "error"}
-                            and all(
-                                container.get(key) in (None, False)
-                                for container in (statement, output)
-                                for key in ("truncated", "isTruncated")
-                            )
-                        )
                         raise FabricRemoteAnalysisError(
                             match[1], _ANALYSIS_ERRORS[match[1]], terminal=terminal,
                         )
