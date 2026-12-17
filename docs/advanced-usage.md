@@ -2,6 +2,19 @@
 
 [Back to the quick start](../README.md)
 
+## FMLV and streaming entry points
+
+[Fabric materialized lake view SQL (FMLV)](api-guide.md#fabric-materialized-lake-views)
+supports create, refresh, inspect, rename and drop on a schema-enabled lakehouse.
+This is native SQL lifecycle support, not notebook `@fmlv` decorators or a
+streaming query; it does not require `allow_streaming=True`.
+
+[Finite-trigger Structured Streaming](api-guide.md#structured-streaming-phase-1-opt-in)
+is a separate, disabled-by-default opt-in for dedicated classic sessions. See
+the [runnable FMLV and streaming examples](examples.md) for generated-data checks,
+explicit billable authorization and scoped cleanup. Batch checkpoint settings
+below do not configure a streaming writer's `checkpointLocation`.
+
 The December 11 repeat exercised compatible state, ML and Python workloads on
 both backends. These are scoped live results, not universal runtime or provider
 certification; see [current validation](development.md#current-validation).
@@ -39,6 +52,11 @@ credentials or parent-directory traversal. Durable files are written under an
 owned location and **are not automatically deleted**; arrange their retention
 and cleanup separately. Checkpoint handles do not survive adapter-session
 termination or provide operation recovery across process restart.
+
+These batch DataFrame checkpoints are separate from Structured Streaming's
+`writeStream.option("checkpointLocation", ...)`. The batch
+`checkpoint_storage_root` setting does not configure streaming checkpoints;
+see [streaming sinks and checkpoints](api-guide.md#sinks-output-modes-and-checkpoints).
 
 `localCheckpoint(eager=...)` needs no durable storage root but retains Spark's
 unreliable, executor-local semantics: losing cached blocks can lose the result.

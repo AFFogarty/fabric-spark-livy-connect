@@ -33,7 +33,7 @@ dependency for custom-only users; creating a default SDK session will fail.
 Do not install `.[sdk]` or the published `[sdk]` extra until the approved SDK
 wheel is installed locally. Do not substitute an unverified public-index package.
 
-Version `1.0.1.dev4` is a development preview. Installing the exact wheel file shown
+Version `1.0.1.dev5` is a development preview. Installing the exact wheel file shown
 below does not require `--pre`. The documented preview scope and limitations still apply.
 
 Download both wheels from the intended release's [dist](../dist) directory using
@@ -41,7 +41,7 @@ Download both wheels from the intended release's [dist](../dist) directory using
 
 | Package | Download |
 | --- | --- |
-| Connector | [prebuilt 1.0.1.dev4 wheel](../dist/fabric_spark_livy_connect-1.0.1.dev4-py3-none-any.whl) |
+| Connector | [prebuilt 1.0.1.dev5 wheel](../dist/fabric_spark_livy_connect-1.0.1.dev5-py3-none-any.whl) |
 | Microsoft Fabric Livy SDK | [SDK 0.1.0.dev2 wheel](../dist/microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl) |
 | SHA-256 checksums | [SHA256SUMS](../dist/SHA256SUMS) |
 
@@ -51,10 +51,10 @@ then create a dedicated environment and install the SDK first:
 
 ```powershell
 Get-FileHash .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl -Algorithm SHA256
-Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev4-py3-none-any.whl -Algorithm SHA256
+Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev5-py3-none-any.whl -Algorithm SHA256
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev4-py3-none-any.whl
+.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev5-py3-none-any.whl
 .\.venv\Scripts\python.exe -m pip check
 ```
 
@@ -75,16 +75,17 @@ After installing the SDK wheel separately, pip downloads the remaining
 required dependencies during installation. The wheel has the same preview
 scope and Fabric/runtime prerequisites as installation from source.
 
-The connector wheel is a development handoff (`1.0.1.dev4`), not an official Microsoft
+The connector wheel is a development handoff (`1.0.1.dev5`), not an official Microsoft
 release or a new PyPI publication. Use the wheel pair and checksums from the same
 handoff. A future published connector release must use a new version for changed bytes.
 
 The public distribution home is
 [fabric-spark-livy-connect](https://github.com/arshadali-dev/fabric-spark-livy-connect).
 It is a reviewed snapshot destination, separate from private development history.
-Until that repository and its release downloads are available anonymously, this
-remains a private handoff, not an available public release. Public publication is
-blocked unless the exact wheel pair, checksums, and support routes are accessible.
+The repository preview provides the wheel pair and checksums in `dist`;
+this is not a PyPI publication or an official Microsoft release. Before any
+future promotion, verify anonymous access to the exact wheel pair, checksums
+and support routes; local preparation alone does not establish publication.
 
 Dependencies are installed automatically, including `pyspark-client==4.1.1`.
 Use a dedicated environment: `pyspark` and `databricks-connect` conflict with
@@ -214,6 +215,24 @@ are listed [below](#limits-and-safety).
   see [how to override result limits and the execution timeout](#adjusting-result-limits-and-execution-timeout).
 - `high_concurrency=False`, `session_tag=None`: opt into isolated REPLs on
   Fabric-managed shared compute; see [high concurrency](sessions.md#optional-high-concurrency).
+- `sql_passthrough=False`: opt into eager forwarding of otherwise unsupported SQL
+  with `sql_passthrough=True`. Local denied-family checks and result bounds still
+  apply; even a forwarded read is treated as possibly mutating. Remote failures
+  require closing the client, not replaying the statement. See
+  [SQL pass-through](api-guide.md#dataframe-api-equivalent).
+- `allow_streaming=False`: opt into finite-trigger Structured Streaming with
+  `allow_streaming=True` on a dedicated, non-HC session. Every query requires
+  `availableNow` or `once` and an explicit writer `checkpointLocation`; the batch
+  `checkpoint_storage_root` setting does not supply it. `foreachBatch` also needs
+  `allow_python_udfs=True` and compatible remote Python dependencies. See
+  [Structured Streaming](api-guide.md#structured-streaming-phase-1-opt-in).
+  These feature switches are constructor-only Booleans, not environment flags;
+  SQL pass-through does not enable streaming or Python execution.
+- Fabric materialized lake view SQL (FMLV) needs a schema-enabled lakehouse,
+  permissions and a capable Fabric runtime, not another constructor opt-in.
+  Native refresh is independent of streaming. See the
+  [FMLV SQL contract](api-guide.md#fabric-materialized-lake-views);
+  notebook `@fmlv` definitions and refresh scheduling are not connector APIs.
 - Reuse is constructor-only: pass `livy_session_reuse=True` for classic mode;
   it defaults to `False`. The `LIVY_SESSION_REUSE` environment variable is not
   read. Use a Boolean, not `"true"`, `1`, or `None`. HC mode and its optional

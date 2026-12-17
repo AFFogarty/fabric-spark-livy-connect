@@ -8,6 +8,7 @@
 | --- | --- |
 | Classic, default `livy_session_reuse=False` | Delete the session created or owned by this client |
 | Classic, explicit `livy_session_reuse=True` | Publish a reusable ID only after successful, healthy Livy work; otherwise delete the owned session |
+| Classic session that started a streaming query | Never retain for reuse; stop owned active queries when healthy and idle, then delete the session. Delete directly if unhealthy or uncertain; retain checkpoint files |
 | `high_concurrency=True` | Attempt cancellation of known unfinished work, then release only this client's HC allocation; never delete shared compute |
 
 Transient owned-session/allocation DELETE failures retry within a
@@ -45,7 +46,37 @@ last cleanup message explains why the workload failed.
   setting was in effect before starting the process. An old environment setting
   has no effect. Check for failed/uncertain Livy work and cleanup errors; only
   healthy remote contexts are retained. A Python exception outside Livy does
-  not by itself mark otherwise successful remote work unhealthy.
+  not by itself mark otherwise successful remote work unhealthy. A session that
+  started a streaming query is never warm-retained, even after termination.
+- **SQL rejected locally versus SQL pass-through failure:** the default is
+  `sql_passthrough=False`. Opting in forwards otherwise unsupported SQL eagerly
+  at `spark.sql()` time, not at a later action. Such commands are treated as
+  possibly mutating even when they look read-only; remote failure or an
+  unconfirmed outcome requires closing the client and checking remote state
+  before resubmitting. Read-limit recovery below does not apply to pass-through.
+  Settings/resource/cache commands and SQL `STREAM` relations stay locally
+  rejected. See [SQL pass-through](api-guide.md#dataframe-api-equivalent).
+- **FMLV SQL or refresh rejected:** use a schema-enabled lakehouse and a runtime
+  that supports Fabric materialized lake views. Incremental refresh requires
+  source change data feed; file ingestion requires an absolute OneLake URI and
+  `FULL` refresh. Notebook `@fmlv` decorators and scheduling are not supported
+  connector APIs. FMLV SQL does not require the streaming opt-in. See the
+  [FMLV SQL contract](api-guide.md#fabric-materialized-lake-views).
+- **Streaming disabled or incompatible with HC:** pass `allow_streaming=True`
+  on a dedicated classic session, not an HC allocation. Supply an explicit finite
+  trigger and writer checkpoint; `sql_passthrough=True` does not enable
+  streaming, and `processingTime`, listeners and `processAllAvailable` are not
+  implemented. See [streaming scope](api-guide.md#structured-streaming-phase-1-opt-in).
+- **Streaming failure or wait timeout:** a typed Spark start rejection or a
+  query's `StreamingQueryException` leaves the client usable; a rejected
+  `toTable` start may already have created its target. A transport failure or
+  lost start acknowledgement remains fail-closed and must not be replayed.
+  `awaitTermination(timeout)` returning `False` does not stop the query: call
+  `query.stop()` after the wait returns, or close the owning session. Do not
+  issue concurrent actions while waiting. Query handles cannot be recovered
+  after process exit; inspect the owned session in Fabric if cleanup was
+  unconfirmed. See [query control](api-guide.md#query-control) and
+  [lifetime and cost](api-guide.md#lifetime-cost-and-limits).
 - **Remote Spark analysis errors:** recognized failures retain a safe Spark
   condition such as `TABLE_OR_VIEW_NOT_FOUND` and an actionable explanation.
   Known exception classes are identified without copying remote SQL, object

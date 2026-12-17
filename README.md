@@ -1,8 +1,8 @@
 # Fabric Spark Livy Connect
 
-A preview Python connector for running **Spark SQL and batch DataFrame workloads
-on Microsoft Fabric** from your own application. Your Python code runs locally;
-Spark processing runs in Fabric and consumes your capacity.
+A preview Python connector for **Spark SQL, Fabric materialized lake views (FMLV),
+batch DataFrames and opt-in finite-trigger streaming on Microsoft Fabric**.
+Your Python code runs locally; Spark processing runs in Fabric and consumes capacity.
 
 Use familiar PySpark APIs to query tables, run analytics, read and write remote
 data, and return rows, pandas DataFrames or Arrow tables. No local Java or Spark
@@ -51,7 +51,7 @@ Open [dist](dist/) and use **Download raw file** for each file:
 | File | Download |
 | --- | --- |
 | Fabric Livy SDK | [SDK wheel](dist/microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl) |
-| Connector | [Connector wheel](dist/fabric_spark_livy_connect-1.0.1.dev4-py3-none-any.whl) |
+| Connector | [Connector wheel](dist/fabric_spark_livy_connect-1.0.1.dev5-py3-none-any.whl) |
 | Checksums | [SHA256SUMS](dist/SHA256SUMS) |
 
 Keep the files together and use the same approved handoff for both wheels.
@@ -59,7 +59,7 @@ Compare the following hashes with the trusted checksum file before installing:
 
 ```powershell
 Get-FileHash .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl -Algorithm SHA256
-Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev4-py3-none-any.whl -Algorithm SHA256
+Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev5-py3-none-any.whl -Algorithm SHA256
 ```
 
 ### 2. Create an environment and install SDK first
@@ -67,7 +67,7 @@ Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev4-py3-none-any.whl -Algorithm 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev4-py3-none-any.whl
+.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev5-py3-none-any.whl
 .\.venv\Scripts\python.exe -m pip check
 ```
 
@@ -120,7 +120,7 @@ with FabricSparkSession(
     spark.sql("SELECT 1 AS example_value").show()
 ```
 
-For more sample applications, see the [examples page](docs/examples.md).
+For FMLV and streaming samples, see [examples](docs/examples.md).
 
 For a specific published Fabric Environment, also pass `environment_id="<environment-id>"`.
 You can keep IDs in your own configuration instead; see the
@@ -171,7 +171,7 @@ Environment ID: optional; blank uses default.
 | Need | Guide |
 | --- | --- |
 | Installation options, authentication, SDK updates/fallback, configuration and limits | [Installation and configuration](docs/installation.md) |
-| Supported SQL, catalog, DataFrame, local-data and write APIs | [API guide](docs/api-guide.md) |
+| Supported FMLV SQL, streaming, catalog, DataFrame and write APIs | [API guide](docs/api-guide.md) |
 | Cache/checkpoints, Python/pandas UDFs, stateless ML and file readers | [Advanced workloads](docs/advanced-usage.md) |
 | High concurrency and optional warm-session reuse | [Session modes](docs/sessions.md) |
 | Runnable examples and their prerequisites | [Examples](docs/examples.md) |

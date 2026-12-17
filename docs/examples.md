@@ -11,6 +11,16 @@ checkout, use [step 4 of the quick start](../README.md#4-provide-your-fabric-ids
 The December 11 repeat passed all 14 Python entry points and the SQL example
 within 46 expanded example/check/cleanup stages. This does not include full
 trusted-answer benchmark datasets; see [qualification scope](development.md#current-validation).
+That is a historical run, not acceptance of subsequently added examples or features.
+
+For the newer opt-ins, use the [SQL pass-through reference](api-guide.md#dataframe-api-equivalent)
+and the [finite-trigger streaming example](api-guide.md#structured-streaming-phase-1-opt-in).
+Streaming requires a dedicated session and an explicit remote checkpoint; these
+snippets consume Fabric capacity when run. The separate
+[live streaming tests](../tests/test_live_streaming.py) create disposable tables,
+files and checkpoints and require explicit authorization; they are not an
+ordinary quick-start script. See [live validation](development.md#running-live-validation)
+for the opt-in flag and cleanup responsibilities.
 
 ## Examples
 
@@ -32,10 +42,55 @@ trusted-answer benchmark datasets; see [qualification scope](development.md#curr
 | [batch_writes.py](../examples/batch_writes.py) | Small local Delta write; requires `--table <schema.table>`, defaults to error-if-exists |
 | [materialized_lake_views.py](../examples/materialized_lake_views.py) | Create a grouped materialized lake view if absent, refresh it, and show its definition and rows; requires plain-identifier `--source`, `--view`, `--key` (quoted in SQL) and a schema-enabled lakehouse |
 | [materialized_lake_views_validation.py](../examples/materialized_lake_views_validation.py) | Self-contained generated-data MLV validation: initial aggregation, refresh after inserts, full refresh after an update, metadata and verified cleanup; requires `--allow-writes` |
+| [structured_streaming.py](../examples/structured_streaming.py) | Generated-data finite-trigger streaming: Delta table copy with incremental checkpoint restart, and explicit-schema Parquet input to a JSON path; requires `--allow-writes` |
+
+### Run the finite-trigger streaming examples
+
+Use the installed wheel pair, Azure CLI authentication and Fabric IDs in the
+root `.env`, with a lakehouse on a streaming-capable Fabric runtime. These examples
+consume capacity and require `--allow-writes`; copying them or running `--help`
+does not authorize a live run. Obtain approval before an agent runs them.
+
+```powershell
+# Run both scenarios using the default SDK backend:
+.\.venv\Scripts\python.exe examples\structured_streaming.py --allow-writes
+# Or select one scenario:
+.\.venv\Scripts\python.exe examples\structured_streaming.py --allow-writes --scenario table
+.\.venv\Scripts\python.exe examples\structured_streaming.py --allow-writes --scenario files
+# Explicit custom-client fallback, as a separate run:
+.\.venv\Scripts\python.exe examples\structured_streaming.py --allow-writes --livy-client custom
+```
+
+The **table** scenario creates a two-row Delta source, copies it with
+`availableNow=True`, appends one new row, then restarts the same query with its
+checkpoint. It verifies all three rows without duplicates, the stable query ID
+and a new run ID. The **files** scenario generates Parquet files, reads them as a
+stream with an explicit schema, writes JSON with its own checkpoint and verifies
+the exact output rows. Neither scenario requires Python UDFs or `foreachBatch`.
+
+All names are UUID-generated and printed before work starts; existing-name
+collisions are refused. A separate owned Livy session checks resource absence
+and performs narrowly scoped table/folder cleanup using `notebookutils.fs`.
+Both sessions disable warm reuse; the workload session enables streaming and
+disables HC. Every wait is limited to 600 seconds; a timeout explicitly stops the
+query and raises rather than reporting success. Starts and failed writes are
+never replayed automatically.
+
+The workload session must close successfully before cleanup removes generated
+tables and the exact generated folder, including its checkpoints. If closure is
+unconfirmed, cleanup is not attempted: inspect the reported session and printed
+resource names in Fabric before removing anything manually. Cleanup failures
+propagate, preserving any workload exception as context. Success is printed only
+after resource removal is verified and both sessions close. Checkpoints are
+removed here because these are disposable examples, not production restart state.
+These new examples have local offline tests; the historical live results above
+do not qualify them.
 
 ### Validate materialized lake views with generated data
 
-Use a dedicated **schema-enabled** lakehouse with an MLV-capable Fabric runtime,
+Fabric materialized lake views (FMLV) use native SQL, independently of the
+streaming opt-in; notebook `@fmlv` definitions are not supported. Use a dedicated
+**schema-enabled** lakehouse with an MLV-capable Fabric runtime,
 the installed wheel pair, Azure CLI authentication, and Fabric IDs in the root
 `.env`. This example consumes Fabric capacity and creates a five-row Delta source
 and a materialized lake view under UUID-named `dbo` objects. It never uses an
