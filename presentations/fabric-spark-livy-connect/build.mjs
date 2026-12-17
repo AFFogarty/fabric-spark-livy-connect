@@ -30,14 +30,12 @@ function text(s, x, y, w, h, value, size = 24, extra = {}) {
 }
 
 function slide(section, title, subtitle, notes, theme = "light") {
-  notes = `Qualification snapshot, December 12, 2026: Microsoft Fabric Livy SDK is the default (livy_client="sdk"); livy_client="custom" is an explicit fresh-session fallback, never an automatic retry.
-Separate SDK and connector wheels are in dist; install SDK first and verify both against dist/SHA256SUMS. The SDK is an owner-approved engineering candidate, not vendored code or a new public production release.
-The December 12 full offline acceptance passed 3,868 tests with the SDK installed and required; all four live modules were excluded. Ruff and mypy passed for 23 source modules; 11 upstream pandas deprecation warnings remain.
-The December 11 repeat passed 43 SDK and 43 custom live cases: 86 passed, two expected incompatible-runtime skips, zero failures/errors, with owned cleanup. A separate 46 example/check/cleanup stages covered all 14 Python entry points and the SQL example. Logged HC runs contained 794 valid JSONL records, zero malformed; 15 exact example-owned HC allocations were independently confirmed released.
-Default omission, normal/helper, supplied-token, reader, write, reuse, optional lifecycle and extended HC survivor paths were covered. The HC matcher accepts only the deliberate missing-column diagnostic. Cross-process logging uses a bounded sidecar lock without blocking Windows readers.
-Local qualification used Windows/Python 3.13.17 and client 4.1.1. Hosted SDK Windows/Linux x Python 3.11-3.13 results remain unverified for the release revision. Other identity/provider, sustained-load and trusted-answer benchmark gates remain open.
-Private main includes the migration; a separate independent-history candidate was prepared locally, not publicly published. Later edits need a new reviewed snapshot and appropriate release version/approval.
-These evidence surfaces are not additive totals. Rebuilding the presentation does not rerun live workloads. Current evidence: docs/development.md#current-validation; historical records: the presentation guide's historical qualification sections.
+  notes = `Capability refresh, December 17, 2026. Evidence reference, not the spoken talk track:
+Microsoft Fabric Livy SDK is the default (livy_client="sdk"); livy_client="custom" is an explicit fresh-session fallback, never automatic retry. Install the separate SDK first and verify both wheels against dist/SHA256SUMS. This community preview is not an official Microsoft release.
+The committed dev4 handoff recorded 4,551 installed-SDK offline passes and 2,078 SDK-free passes with 47 expected skips on December 16. All 11 public post-merge hosted checks passed, including SDK Windows/Linux x Python 3.11-3.13. These results qualify that exact handoff, not later README metadata edits.
+Fabric materialized lake views (FMLV) use native SQL on schema-enabled lakehouses. Streaming is separately opt-in, finite-trigger and dedicated-classic only, with explicit checkpoints and no HC. Notebook @fmlv definitions and SQL STREAM relations are not supported.
+Earlier dev2 FMLV/issue-fix live evidence: 50 passes plus one expected skip per backend; the generated MLV example also passed on both. Contributor streaming live evidence is separately attributed, not fresh maintainer dev4 live qualification.
+Historical December 11/12 totals remain in the presentation guide, not additive totals. Rebuilding slides does not run Fabric or authorize publication. A changed root README requires a new versioned artifact before promotion. Source/evidence: docs/api-guide.md and docs/development.md#current-validation.
 
 ` + notes;
   const s = { section, title, notes, theme: themes[theme], items: [] };
@@ -85,13 +83,13 @@ function code(s, x, y, w, h, label, value, accent = blue, fontSize = 19) {
 This is a preview client-side connector, built on the real OSS Spark Connect Python client. For supported batch workloads, the message is two lines of change: the session import and session creation. Supported downstream Spark transformation logic can remain unchanged. This does not promise that arbitrary Spark or Databricks-specific applications migrate in two lines; target, credentials, dependencies, and workload compatibility remain prerequisites.
 The leadership story is reuse: existing Fabric Spark execution and Livy APIs do the remote work. The connector now uses Microsoft's Fabric Livy SDK by default for API operations, while retaining its own translation, ownership and safety policies. We are not asking for a new remotely hosted gateway, server fleet, or Fabric platform modification.
 Both existing Livy modes matter: classic sessions, with optional healthy warm reuse across matching runs, and opt-in High Concurrency, with per-client REPL isolation and Fabric-controlled compute packing.
-Current capabilities span schema and typed results, small local DataFrames, SQL/catalog/readers, batch analytics and writes, session views and table lifecycle, debugger-safe execution, and logging. Scoped live checks cover classic-only cache/persist/unpersist, local checkpoints in classic and HC, durable checkpoints, and four stateless ML transformers. The current client is pinned to 4.1.1 for Fabric Runtime 2.0 (Spark 4.1, Python 3.13). The December 11 repeat passed 43 SDK plus 43 custom live cases, with two expected incompatible-runtime skips and owned cleanup. Serialized Python/pandas execution remains explicitly opt-in and compatibility-gated.
-This presentation is intended for a mixed engineering and leadership audience, approximately 9-11 minutes.
+Current capabilities include Fabric materialized lake view SQL (FMLV), opt-in finite-trigger Structured Streaming, bounded SQL pass-through, schema and typed results, local DataFrames, catalog/readers, batch analytics/writes and session modes. The current client is pinned to 4.1.1 for Fabric Runtime 2.0 (Spark 4.1, Python 3.13). Streaming and executable Python are separate constructor opt-ins with their own compatibility and ownership limits.
+This presentation is intended for a mixed engineering and leadership audience, approximately 11-13 minutes.
 Source: README.md introduction; docs/api-guide.md#supported-scope; docs/api-guide.md#how-it-works.`,
     "dark",
   );
   text(s, 64, 281, 660, 116, "Familiar Spark.\nBuilt on Fabric.", 42, { color: mint, bold: true });
-  text(s, 64, 420, 640, 100, "Two lines of change.\nKeep supported Spark batch logic.", 26);
+  text(s, 64, 420, 640, 100, "SQL + batch + FMLV.\nFinite-trigger streaming, opt in.", 26);
   text(s, 64, 569, 630, 46, "No additional Spark Connect server tier.", 24, { color: s.theme.muted });
   shape(s, "ellipse", 850, 130, 304, 304, "transparent", "30465F", { lineWidth: 2 });
   shape(s, "ellipse", 892, 172, 220, 220, "transparent", "366979", { lineWidth: 2 });
@@ -213,7 +211,7 @@ Sources: docs/api-guide.md DataFrame, local-data and batch-write contracts.`,
 The connector's LivyClient remains the execution/ownership coordinator. SdkLivyService invokes Microsoft Fabric Livy SDK session, statement and HC APIs instead of the custom Requests transport. The SDK calls existing Fabric Livy APIs, which execute on existing Fabric Spark capacity and access the authorized lakehouse/storage.
 The SDK is a separate installed dependency, not copied into our package. The default is livy_client="sdk". Explicit custom mode creates a fresh session only after uncertain work is reconciled; there is no silent fallback or statement replay. Missing SDK dependencies produce an explicit error.
 There is still a small local protocol bridge; it is packaged with the connector and is not a separately deployed hosted Spark Connect server. Debugger-safe mode can move that same local bridge into a managed helper process.
-The OSS client talks to the local bridge using Spark Connect protocol messages over authenticated loopback gRPC. The adapter-to-Fabric hop is HTTPS to Livy, not a remote Spark Connect endpoint. Slide eleven separates real local gRPC validation from live Fabric checks. Catalog metadata follows SQL/Livy discovery of logical Fabric namespaces; it is not a separate catalog service or a guarantee of arbitrary provider support.
+The OSS client talks to the local bridge using Spark Connect protocol messages over authenticated loopback gRPC. The adapter-to-Fabric hop is HTTPS to Livy, not a remote Spark Connect endpoint. Simulated local gRPC validation is distinct from live Fabric checks. Catalog metadata follows SQL/Livy discovery of logical Fabric namespaces; it is not a separate catalog service or a guarantee of arbitrary provider support.
 Nothing is installed into Fabric as a custom remote adapter, and no new remote listener or Fabric platform modification is required.
 Authentication and permissions remain real deployment prerequisites. The architecture reuses the existing remote execution path rather than creating a parallel one.
 Opt-in high_concurrency=True changes acquisition and routing, not the local bridge architecture. Each client owns one new HC allocation and isolated REPL; Fabric controls whether compatible clients share Spark compute. An optional session_tag requests packing, not guaranteed affinity or an authorization boundary. REPL variables are isolated, but storage and compute capacity are shared. Parallel work is across clients; actions within one client remain serialized.
@@ -266,7 +264,7 @@ Source: docs/api-guide.md#how-it-works; docs/sessions.md ownership boundaries.`,
     "dark",
   );
   [
-    ["SUPPORTED CODE", "Keep your\nSpark logic", "Retain supported\ntransformations.\nNo new DataFrame API.", mint],
+    ["SUPPORTED CODE", "Keep your\nSpark logic", "Retain supported\ntransformations.\nNo new DataFrame\nAPI.", mint],
     ["CLASSIC WARM REUSE", "Keep a warm\nSpark context", "Reuse healthy state\nacross matching runs.\nOpt in explicitly.", blue],
     ["HIGH CONCURRENCY", "Isolate REPLs.\nShare compute.", "One REPL per client.\nFabric controls packing\non shared compute.", purple],
     ["ENVIRONMENTS", "Use published\nconfiguration", "Select a published\nFabric Environment.", "FFD29A"],
@@ -279,12 +277,12 @@ Source: docs/api-guide.md#how-it-works; docs/sessions.md ownership boundaries.`,
     "Both Fabric Livy modes",
     "Classic warm reuse.\nHigh Concurrency isolation.",
     "Both select an existing published Fabric Environment with environment_id.",
-    `Install the approved SDK wheel first, then the connector wheel from dist into a dedicated Python environment. Verify both hashes against dist/SHA256SUMS. Other dependencies resolve from your configured package index. This migration handoff is not a new published connector release; the SDK remains an engineering candidate. Provide an authorized identity and Fabric target before creating a session.
+    `Install the approved SDK wheel first, then the connector wheel from dist into a dedicated Python environment. Verify both hashes against dist/SHA256SUMS. Other dependencies resolve from your configured package index. This public repository preview is not a PyPI publication or official Microsoft release; the SDK remains an engineering candidate. Provide an authorized identity and Fabric target before creating a session.
 Both constructor examples omit livy_client and therefore use the default SDK backend. The backend selector is independent of classic versus HC mode. Select livy_client="custom" only for an intentional fallback on a new session after reconciling uncertain work; never automatically replay an ambiguous operation.
 Classic defaults to high_concurrency=False and livy_session_reuse=False. Close deletes the owned classic session.
 The two constructor panels are alternative clients, not a combined mode. Import FabricSparkSession from fabric.spark.livy.connect before either example. WORKSPACE, LAKEHOUSE, ENVIRONMENT, and TAG are application variables; ENVIRONMENT identifies an existing published Fabric Environment and TAG is an optional nonblank packing tag. Use the constructor keywords as the fabric_options mapping in slide two if using that compact form. Neither example uploads local packages. Both use default Azure CLI authentication and require an authorized sign-in. Omit environment_id to use the default configuration.
 Classic reuse is a constructor-only bool, False by default. Set livy_session_reuse=True explicitly; the legacy LIVY_SESSION_REUSE environment variable is ignored. Only healthy remote work followed by clean closure publishes a reusable session ID. Failed or uncertain Livy contexts are deleted instead, even with reuse enabled. A Python exception outside Livy does not by itself make successful remote work unhealthy. Retained remote state can consume capacity and may include SQLConf settings and session views; do not assume a blank session. This is not process-restart operation recovery.
-For HC, pass high_concurrency=True and optionally session_tag="sales-analytics". Each client gets one owned allocation and isolated REPL; Fabric controls shared compute and packing. Matching tags do not guarantee the same compute, restore prior REPL state, or create a security boundary. HC rejects livy_session_reuse=True and never uses the classic cache.
+For HC, pass high_concurrency=True and optionally session_tag="sales-analytics". Each client gets one owned allocation and isolated REPL; Fabric controls shared compute and packing. Matching tags do not guarantee the same compute, restore prior REPL state, or create a security boundary. HC rejects livy_session_reuse=True and allow_streaming=True. Any classic session that started a stream is never warm-retained, even after termination.
 Always close using a context manager or stop() in finally. HC close attempts best-effort cancellation of known unfinished work, then deletes only the owned allocation, never the underlying shared Spark session. Public cancellation remains unsupported.
 The Fabric session finalizer deliberately does not close resources. Explicit stop/context exit is the supported cleanup path. Client 4.1.1 fixes the upstream release-executor reentrancy defect observed with 4.0.1, but that does not remove explicit cleanup or resource-ownership requirements.
 Transient owned classic-session or HC-allocation DELETE failures have bounded retries within the request_timeout cleanup budget (30 seconds by default). Creation, statement submission, and HC cancellation POSTs are never automatically replayed. Authentication, permanent HTTP, and HTTPS-verification failures are not retried. Cleanup failures surface; release acknowledgement is not proof of compute reclamation or transaction rollback.
@@ -308,8 +306,7 @@ Sources: docs/sessions.md; docs/troubleshooting.md#session-cleanup-and-troublesh
     "    workspace_id=WORKSPACE,",
     "    lakehouse_id=LAKEHOUSE,",
     "    environment_id=ENVIRONMENT,",
-    "    high_concurrency=True,",
-    "    session_tag=TAG,  # optional",
+    "    high_concurrency=True, session_tag=TAG,",
     ")",
   ].join("\n"), mint, 18);
   text(s, 64, 604, 556, 25, "Warm state may retain settings/views; unhealthy work blocks reuse.", 16, { color: s.theme.muted });
@@ -340,6 +337,56 @@ Sources: docs/api-guide.md#supported-scope; docs/development.md#current-validati
 
 {
   const s = slide(
+    "Fabric materialized lake views",
+    "FMLV through Spark SQL.\nCreate. Refresh. Inspect.",
+    "Native Fabric lifecycle and lineage; no notebook deployment through this connector.",
+    `Introduce Fabric materialized lake views, abbreviated FMLV here and MLV in the API guide. The connector supports native SQL create, replace, refresh, inspect, rename and drop on a schema-enabled lakehouse with a compatible Fabric runtime and permissions.
+The code assumes an existing authorized dbo.orders table with product and quantity columns; it creates a persistent dbo.totals view and then refreshes it. These are billable mutations, not a read-only demo. Use materialized_lake_views_validation.py --allow-writes for UUID-generated source data, exact aggregate checks and scoped cleanup instead of running this against business objects.
+Constraints, refresh hints, partitions and the documented OneLake_Files subset are supported. Incremental refresh needs source change data feed; file ingestion needs an absolute OneLake URI and FULL refresh. Fabric performs semantic checks, refresh and lineage.
+This support does not run notebook @fmlv decorators or manage refresh schedules/REST lineage jobs. It does not need allow_streaming=True. SQL mutations run eagerly once; do not retry an uncertain result.
+Sources: docs/api-guide.md#fabric-materialized-lake-views; docs/examples.md.`,
+  );
+  code(s, 64, 284, 694, 312, "FMLV SQL  /  EXISTING SOURCE + NEW VIEW", [
+    'spark.sql("""',
+    "CREATE MATERIALIZED LAKE VIEW dbo.totals AS",
+    "SELECT product, SUM(quantity) AS quantity",
+    "FROM dbo.orders GROUP BY product",
+    '""")',
+    'spark.sql("""',
+    "REFRESH MATERIALIZED LAKE VIEW dbo.totals",
+    '""")',
+  ].join("\n"), blue, 19);
+  card(s, 782, 284, 434, 312, "NATIVE FABRIC", "Fabric owns\nrefresh + lineage", "Schema-enabled lakehouse.\nPermissions + capable runtime.\nSQL runs eagerly, once.\nNo @fmlv notebook decorator.");
+  footnote(s, "Demo safely: materialized_lake_views_validation.py --allow-writes uses generated data and verified cleanup.");
+}
+
+{
+  const s = slide(
+    "Finite-trigger Structured Streaming",
+    "Process available data.\nResume from a checkpoint.",
+    "Dedicated classic session with allow_streaming=True; no High Concurrency.",
+    `Explain the deliberately bounded phase-one streaming contract. A dedicated classic client must opt in with allow_streaming=True. Only availableNow or the deprecated once trigger is supported; processingTime, continuous/default unbounded triggers and SQL STREAM relations stay rejected. SQL pass-through does not enable them.
+The code assumes that spark is already configured for streaming, dbo.orders is an authorized Delta source, dbo.orders_copy is the intended sink and CHECKPOINT is a dedicated remote path such as Files/checkpoints/orders_copy. The checkpoint must not overlap a source or sink. It belongs to this query and is not supplied by the batch checkpoint_storage_root setting.
+A timed wait does not stop a query; this example explicitly stops on timeout and raises. No concurrent action should run during a wait. Healthy close stops owned active runs, then deletes the session; a session that started streaming is never warm-retained. The connector does not delete checkpoints or reattach across processes.
+Show examples/structured_streaming.py for generated-data table/checkpoint restart and Parquet-to-JSON scenarios with exact results and disposable cleanup. Obtain explicit billable approval first. foreachBatch also requires trusted Python opt-in and compatible dependencies; no callback is needed for these examples.
+Sources: docs/api-guide.md#structured-streaming-phase-1-opt-in; docs/examples.md.`,
+  );
+  code(s, 64, 284, 694, 312, "FINITE TRIGGER  /  DEDICATED REMOTE CHECKPOINT", [
+    "query = (",
+    '    spark.readStream.table("dbo.orders")',
+    '    .writeStream.option("checkpointLocation", CHECKPOINT)',
+    '    .trigger(availableNow=True).toTable("dbo.orders_copy")',
+    ")",
+    "if not query.awaitTermination(600):",
+    "    query.stop()",
+    '    raise TimeoutError("Stream timed out")',
+  ].join("\n"), blue, 19);
+  card(s, 782, 284, 434, 312, "EXPLICIT OPT-IN", "Finite triggers.\nOwned queries.", "availableNow / once only.\nDedicated classic; no HC.\nExplicit remote checkpoint.\nNever warm-retained.");
+  footnote(s, "Demo safely: structured_streaming.py --allow-writes verifies table restart and Parquet-to-JSON output.");
+}
+
+{
+  const s = slide(
     "The opportunity",
     "Bring Spark Connect code\nto Fabric.",
     "",
@@ -347,7 +394,7 @@ Sources: docs/api-guide.md#supported-scope; docs/development.md#current-validati
 For developers: change the session import and creation, then retain supported Spark workload logic.
 For leaders: use existing Livy and Fabric Spark investment instead of adding a separately hosted Spark Connect server tier.
 The next step is a focused pilot, not a blanket migration promise. Download both wheels and trusted checksums without cloning, install SDK first then connector in a dedicated environment, sign in, set IDs, and run either independent DataFrame or SQL example from README.md. Azure CLI is one authentication option; interactive, client secret, client certificate and supplied-token methods are also implemented with their prerequisites.
-Choose a representative supported batch application, select its published Fabric Environment and Livy mode, verify outputs and measure operating implications. Keep the pre-SDK baseline and explicit custom fallback available, but never replay uncertain work by switching backends. Private integration is complete; verified hosted results, SDK redistribution approval, release-version selection and public publication remain gates. Refresh a local public candidate after any later source/documentation edits.
+Choose a representative supported application: batch analytics, native FMLV SQL or a separately authorized finite-trigger stream. Select its runtime, published Fabric Environment and compatible Livy mode, verify outputs and measure operating implications. Keep the explicit custom fallback available, but never replay uncertain work by switching backends. The dev4 public preview and hosted qualification are recorded; a changed root README still needs a new versioned artifact before promotion, and streaming maintainer live qualification needs separate authorization.
 Ask: which existing client-side Spark workflow should we pilot first?
 Do not suggest that Fabric capacity or connector support is free. The value is in avoiding a parallel server tier while improving access to existing execution capabilities.
 Sources: README.md; docs/api-guide.md#supported-scope; docs/development.md#current-validation.`,
@@ -360,7 +407,7 @@ Sources: README.md; docs/api-guide.md#supported-scope; docs/development.md#curre
     text(s, x, 487, 350, 38, b, 23, { color: s.theme.muted });
   });
   shape(s, "roundRect", 64, 571, 1152, 66, "173C3A", "397F72");
-  text(s, 88, 587, 1104, 42, "Next step: pilot one representative batch workload and measure the value.", 25, {
+  text(s, 88, 587, 1104, 42, "Next step: pilot batch, FMLV or a finite stream; verify outputs and cost.", 25, {
     bold: true, color: mint,
   });
 }
@@ -459,7 +506,7 @@ const html = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="Fabric Spark Livy Connect: two lines of change, supported Spark code, classic warm reuse and High Concurrency on existing Fabric Livy. An offline presentation with speaker notes.">
+<meta name="description" content="Fabric Spark Livy Connect: supported Spark code, Fabric materialized lake views (FMLV), finite-trigger streaming and existing Fabric Livy. An offline presentation with speaker notes.">
 <title>Fabric Spark Livy Connect | Presentation</title>
 <style>
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:#080f1b;font-family:"Segoe UI",Arial,sans-serif;color:#f4f8fc;overflow:hidden}

@@ -15,21 +15,78 @@ needed to run the examples.
 $env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
 .\.venv\Scripts\python.exe -m pytest tests -q --ignore=tests\test_live_batch_analytics.py --ignore=tests\test_live_hc.py --ignore=tests\test_live_writes.py --ignore=tests\test_live_advanced.py --ignore=tests\test_live_materialized_views.py --ignore=tests\test_live_streaming.py
 .\.venv\Scripts\python.exe -m ruff check src tests examples tools
-.\.venv\Scripts\python.exe -m mypy src\fabric\spark\livy\connect tools\log_dashboard.py examples\high_concurrency_extended.py examples\catalog_discovery.py examples\milestone1_analytics.py examples\milestone2_3_analytics.py examples\stateless_ml.py examples\materialized_lake_views_validation.py
+.\.venv\Scripts\python.exe -m mypy src\fabric\spark\livy\connect tools\log_dashboard.py examples\high_concurrency_extended.py examples\catalog_discovery.py examples\milestone1_analytics.py examples\milestone2_3_analytics.py examples\stateless_ml.py examples\materialized_lake_views_validation.py examples\structured_streaming.py
 .\.venv\Scripts\python.exe -m build
 ```
 
 ### Current validation
 
-The `1.0.1.dev4` candidate adds opt-in `allow_streaming=True` for finite
+The `1.0.1.dev5` handoff refreshes README metadata, feature documentation,
+presentations and generated-data streaming examples. Package runtime bytes are
+unchanged from dev4 except for `__version__`; its qualification is recorded
+separately rather than renaming the earlier results below. No new Fabric tests
+are implied by this documentation/example release.
+
+**Recorded December 17, 2026, for the dev5 wheel pair:**
+
+| Validation surface | Verified result |
+| --- | --- |
+| Fresh installed SDK + connector, Windows/Python 3.13.17 | **4,590 passed**, including documentation contracts; all six live modules excluded, zero skips; 11 upstream pandas warnings |
+| Fresh SDK-free compatibility environment | **2,105 passed, 47 expected SDK-only skips**; includes the new streaming example contracts |
+| Static checks and editable metadata | Ruff passed; mypy checked 35 source files; refreshed dev5 editable metadata passed 40 packaging tests |
+| Canonical handoff | Two independent sdist-derived wheels matched; package runtime files differ from dev4 only in the version string; strict Twine, approved SDK identity, exact handoff, isolated installed imports and dependency checks passed |
+
+These are local offline results, not hosted cross-platform or new live
+qualification. Hosted PR/main checks independently gate publication. The
+SDK remains `0.1.0.dev2`; the generated-data streaming example still requires
+explicit write authorization before creating Fabric resources.
+
+The `1.0.1.dev4` repository handoff adds opt-in `allow_streaming=True` for finite
 `availableNow`/`once` Structured Streaming on dedicated sessions. Streaming remains
 disabled by default and incompatible with HC; SQL streaming relations stay
 rejected, including with SQL pass-through enabled. It retains strict SQL defaults,
 bounded results, no uncertain-write replay and the earlier batch/MLV capabilities.
-Fresh installed-wheel SDK/custom and hosted results belong in its review record.
-Contributor-reported SDK live results are recorded in the streaming PR, not
-reclassified as maintainer qualification of the refreshed wheel. Separately
-authorize any new billable validation. The Microsoft Livy SDK remains `0.1.0.dev2`.
+It is merged into public `main` through
+[PR 16](https://github.com/arshadali-dev/fabric-spark-livy-connect/pull/16).
+The Microsoft Livy SDK remains the same approved `0.1.0.dev2` wheel.
+
+**Recorded December 16, 2026, for the committed dev4 handoff:**
+
+| Validation surface | Verified result |
+| --- | --- |
+| Fresh installed SDK + connector, Windows/Python 3.13.17 | **4,551 passed**, zero failures or skips; 11 upstream pandas deprecation warnings |
+| Fresh SDK-free compatibility environment | **2,078 passed, 47 expected SDK-only skips**, zero failures; includes streaming regressions |
+| Static checks and focused regressions | Ruff passed; mypy checked 34 source files; 684 focused tests passed |
+| Canonical handoff | Two independent clean sdist-derived wheels were byte-identical; strict Twine, approved SDK, exact handoff, isolated imports and `pip check` passed |
+| Public post-merge CI | **All 11 checks passed** on Windows/Linux, SDK Python 3.11-3.13 and SDK-free compatibility, plus canonical build, static checks and dependency audit |
+
+The [public post-merge run](https://github.com/arshadali-dev/fabric-spark-livy-connect/actions/runs/49895169552)
+qualifies commit `3bdd85361d228f3e4e33c34110d29c284cb36e00` and its wheel pair,
+not arbitrary later edits. PR 16 also records the fix for Windows pytest names
+exceeding the environment-variable limit; the original oversized inputs and
+timing assertions remain intact.
+
+**Live evidence is separate.** The earlier `1.0.1.dev2` MLV/issue-fix handoff
+passed **50 live tests and one expected skip per backend**, SDK and custom,
+including all four MLV cases and the three issue-specific regressions. The
+generated-data MLV example also passed separately on both backends with verified
+cleanup; see the [MLV integration record](https://github.com/arshadali-dev/fabric-spark-livy-connect/pull/14).
+Those results are not fresh live qualification of dev4's new streaming path.
+Contributor-reported SDK live streaming results remain attributed in PR 16;
+no new maintainer billable tests were run for SQL pass-through or the dev4 refresh.
+Separately authorize any new live validation.
+
+The December 17 presentation refresh covers Fabric materialized lake views
+(FMLV), finite-trigger streaming and their limits in PowerPoint, browser and PDF
+formats. It does not rerun or expand these recorded acceptance results. The
+generated-data streaming examples have separate offline checks, not new live
+qualification. See the [examples guide](examples.md) for authorization and cleanup.
+
+The root README is embedded in wheel metadata. Documentation edits to it after
+the qualified dev4 handoff require a new versioned artifact before promotion;
+do not overwrite the approved dev4 wheel merely to refresh its description.
+
+#### Historical December 11/12 qualification
 
 **Earlier recorded qualification, December 12, 2026:** the complete offline suite
 passed **3,868 tests** with SDK-required collection on Windows/Python **3.13.17**.
@@ -50,8 +107,8 @@ ordinary compatible Python workloads executed.
 | Examples and expanded modes | 46 example/check/cleanup stages passed, including all 14 Python entry points and the SQL example; helper, HC survivor, reader, write, token, reuse and optional lifecycle modes covered |
 | Shared diagnostic logging | 794 JSONL records parsed with zero malformed lines in the repeat; 15 exact example-owned HC allocations independently confirmed released |
 | Default selection, parameter omitted | Live normal and debugger-safe sessions both executed generated-data checks and closed successfully |
-| Two-wheel handoff | SDK-first clean installation and `pip check` passed; current connector rebuilds reproduce the committed wheel bytes and both checksum entries |
-| Hosted SDK Windows/Linux, Python 3.11-3.13 | Shared mandatory workflow configured; passing results for the release revision have not been verified here |
+| Two-wheel handoff | SDK-first clean installation and `pip check` passed; then-qualified connector rebuilds reproduced the committed wheel bytes and both checksum entries |
+| Hosted SDK Windows/Linux, Python 3.11-3.13 | At this December 12 snapshot, the shared mandatory workflow was configured but release-revision results had not yet been verified |
 
 The HC example accepts only its deliberate missing-column error, including
 controlled Spark Connect wrappers. Cross-process diagnostic writers use a
@@ -62,15 +119,17 @@ See [session modes](sessions.md#run-the-extended-hc-example) and
 
 SDK mode remains the default; custom mode is an explicit new-session fallback,
 not replay or failover. Private `main` incorporated the migration on December 12.
-A separate one-root-commit candidate was prepared locally; no public publication
-is implied. Later source/documentation edits require a fresh reviewed snapshot.
+The earlier migration record also described a locally prepared one-root-commit
+candidate; that preparation did not establish public publication. The later
+merged public preview is described above. Later source/documentation edits still
+require review; wheel-affecting changes require a new versioned artifact.
 
 #### Earlier SDK snapshots
 
 The **December 7** SDK-default run passed **3,788 offline tests with 44 live skips**;
 its separate F8 SDK live run passed **43 with one expected skip**. These historical
-counts are superseded by the recorded December 11/12 qualification above, not
-added to it.
+counts were superseded by the December 11/12 qualification, and the current dev4
+offline evidence is listed above. Counts from different runs are not added together.
 
 **Release gate update, December 10, 2026:** ordinary CI and publication now share
 mandatory installed-SDK wheel validation on Windows/Linux and Python 3.11-3.13.
@@ -84,7 +143,8 @@ These are recorded qualification snapshots, not fresh test runs performed by
 reading or rebuilding documentation. Focused documentation, packaging, and
 installed-wheel checks overlap the full suite and are not added to its total.
 Earlier custom-backend results, including Windows Python 3.11/3.12 wheel tests,
-remain historical evidence; they do not certify those runtimes with the SDK.
+remain historical evidence; custom-only results are not SDK certification.
+The current hosted SDK offline matrix is recorded separately above.
 The repeat covered Azure CLI and supplied-token paths. Interactive browser and
 client-secret/certificate registrations still require separate qualification.
 Full trusted-answer TPC-H/coffee/CTAS acceptance, sustained load/cost testing, and
@@ -93,9 +153,10 @@ other identity/provider combinations remain outside this recorded acceptance.
 Live tests check selected operations on an authorized target; passing them does
 not certify arbitrary UDFs or all provider/runtime combinations.
 
-Python 3.11 remains the declared minimum for non-UDF use, but this SDK-specific
-qualification ran locally on Python 3.13. Other operating systems, authentication
-flows, provider options, and performance/cost profiles require validation for your
+Python 3.11 remains the declared minimum for non-UDF use. Local dev4 offline
+qualification used Python 3.13; hosted offline tests also passed on Windows/Linux
+with Python 3.11-3.13. Live authentication flows, provider options and
+performance/cost profiles still require validation for your
 deployment. The connector remains in preview and does not provide full Spark
 Connect parity. Check the [supported scope](api-guide.md#supported-scope),
 [limits](installation.md#limits-and-safety), and [Python prerequisites](advanced-usage.md#opt-in-python-and-pandas-execution)

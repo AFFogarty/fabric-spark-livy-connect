@@ -82,6 +82,13 @@ syntax checks, explain the selected sample's behavior, and obtain approval befor
 running it. The initial live check should use table-independent, read-only work
 with owned-session cleanup.
 
+For later feature samples, [FMLV SQL](api-guide.md#fabric-materialized-lake-views)
+requires a schema-enabled lakehouse; notebook `@fmlv` definitions are not
+supported. [Finite-trigger streaming](api-guide.md#structured-streaming-phase-1-opt-in)
+requires a dedicated classic session with `allow_streaming=True` and a remote
+checkpoint, not HC. The generated-data examples require their own
+`--allow-writes` authorization; copying them does not select or run either feature.
+
 The agent needs appropriate file, shell, and network access. A URL alone does not
 install a skill or guarantee discovery; agents without skill support can read the
 linked workflow as ordinary Markdown. You still need authorized Fabric access,

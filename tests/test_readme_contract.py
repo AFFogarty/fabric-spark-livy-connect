@@ -67,6 +67,7 @@ DEFAULTS = {
     "authentication": "azure-cli", "debugger_safe": None,
     "allow_python_udfs": False, "max_python_udf_bytes": 262_144,
     "allow_streaming": False,
+    "sql_passthrough": False,
     "checkpoint_storage_root": None, "max_remote_objects": 128,
     "max_remote_plan_bytes": 1_048_576,
 }
@@ -94,6 +95,19 @@ def test_documented_constructor_defaults_match_the_signature(name: str, value: o
 def test_constructor_and_config_defaults_cannot_drift(name: str) -> None:
     field = next(item for item in dataclasses.fields(FabricConfig) if item.name == name)
     assert field.default == DEFAULTS[name]
+
+
+def test_new_feature_switches_are_documented_with_their_boundaries() -> None:
+    configuration = section("Configuration")
+    assert "`sql_passthrough=False`" in configuration
+    assert "`allow_streaming=False`" in configuration
+    assert "constructor-only Booleans" in configuration
+    assert "checkpointLocation" in configuration
+    assert "allow_python_udfs=True" in configuration
+    assert "streaming query" in GUIDES["sessions.md"]
+    assert "never warm-retained" in GUIDES["troubleshooting.md"]
+    assert "does not stop the query" in GUIDES["troubleshooting.md"]
+    assert "default `sql_passthrough=False`" in GUIDES["api-guide.md"]
 
 
 @pytest.mark.parametrize("setting,text", TABLE_TEXT.items())
@@ -478,10 +492,23 @@ def test_presentation_sources_describe_the_qualified_sdk_handoff(name: str) -> N
     text = (PRESENTATION / name).read_text(encoding="utf-8")
     assert "specs/" not in text
     for expected in (
-        "Microsoft Fabric Livy SDK", "dist/SHA256SUMS", "3,868",
-        "Hosted SDK", "results remain unverified", "46 example/check/cleanup stages",
+        "Microsoft Fabric Livy SDK", "dist/SHA256SUMS", "4,551", "2,078",
+        "Fabric materialized lake views", "FMLV", "allow_streaming=True",
+        "checkpointLocation", "availableNow", "December 17, 2026",
     ):
         assert expected in text
+    assert "results remain unverified" not in text
+
+
+@pytest.mark.parametrize("document", [
+    ROOT / "README.md", ROOT / "docs" / "api-guide.md",
+    ROOT / "docs" / "advanced-usage.md", PRESENTATION / "README.md", *SPEC_DOCUMENTS,
+], ids=lambda path: str(path.relative_to(ROOT)))
+def test_current_feature_overviews_include_fmlv_and_bounded_streaming(document: Path) -> None:
+    text = document.read_text(encoding="utf-8")
+    assert "FMLV" in text
+    assert "streaming" in text.lower()
+    assert "Streaming is not supported by Fabric Spark Livy Connect" not in text
 
 
 def test_powerpoint_keeps_accessible_titles_decorations_and_sdk_notes() -> None:
@@ -495,9 +522,11 @@ def test_powerpoint_keeps_accessible_titles_decorations_and_sdk_notes() -> None:
             name for name in archive.namelist()
             if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)
         ]
-        assert len(slides) == 9
+        assert len(slides) == 11
+        visible = []
         for index in range(1, len(slides) + 1):
             root = ElementTree.fromstring(archive.read(f"ppt/slides/slide{index}.xml"))
+            visible.extend(node.text or "" for node in root.findall(".//a:t", ns))
             shapes = root.findall("p:cSld/p:spTree/p:sp", ns)
             title = shapes[0].find("p:nvSpPr/p:nvPr/p:ph", ns)
             assert title is not None and title.get("type") == "title"
@@ -511,9 +540,12 @@ def test_powerpoint_keeps_accessible_titles_decorations_and_sdk_notes() -> None:
                 archive.read(f"ppt/notesSlides/notesSlide{index}.xml")
             )
             text = "\n".join(node.text or "" for node in notes.findall(".//a:t", ns))
-            assert "Qualification snapshot, December 12, 2026" in text
+            assert "Capability refresh, December 17, 2026" in text
             assert "dist/SHA256SUMS" in text
             assert "specs/" not in text
+        audience_text = "\n".join(visible)
+        for expected in ("FMLV", "allow_streaming=True", "checkpointLocation", "availableNow"):
+            assert expected in audience_text
 
 
 def test_readme_introduction_links_the_public_presentation_and_pdf() -> None:
@@ -522,6 +554,32 @@ def test_readme_introduction_links_the_public_presentation_and_pdf() -> None:
         assert f"(presentations/fabric-spark-livy-connect/{name})" in introduction
     pdf = (PRESENTATION / "Fabric-Spark-Livy-Connect.pdf").read_bytes()
     assert pdf.startswith(b"%PDF-") and pdf.rstrip().endswith(b"%%EOF")
+
+
+def test_feature_slide_python_examples_are_complete_and_validated() -> None:
+    from fabric.spark.livy.connect.materialized_views import compile_materialized_view_sql
+
+    ns = {
+        "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+    }
+    snippets = []
+    with ZipFile(PRESENTATION / "Fabric-Spark-Livy-Connect.pptx") as archive:
+        for number in (9, 10):
+            root = ElementTree.fromstring(archive.read(f"ppt/slides/slide{number}.xml"))
+            for shape in root.findall(".//p:sp", ns):
+                text = "\n".join(node.text or "" for node in shape.findall(".//a:t", ns))
+                if text.startswith(("spark.sql(", "query = (")):
+                    snippets.append(ast.parse(text))
+    assert len(snippets) == 2
+    queries = [
+        node.args[0].value for node in ast.walk(snippets[0])
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "sql" and isinstance(node.args[0], ast.Constant)
+    ]
+    assert len(queries) == 2
+    assert all(compile_materialized_view_sql(query) is not None for query in queries)
+    assert any(isinstance(node, ast.Raise) for node in ast.walk(snippets[1]))
 
 
 @pytest.mark.parametrize("document", [

@@ -32,9 +32,10 @@ The [SDK rehearsal](.github/workflows/sdk-validation.yml), ordinary CI and
 publication share the same mandatory validation workflow. It verifies the pinned
 SDK wheel in [dist](dist/), installs both wheels, and requires SDK tests on the
 Windows/Linux and Python 3.11-3.13 matrix without private-source credentials.
-Separate custom-only jobs intentionally omit the SDK. The hosted gates have not
-been verified for the release revision in this record. Local tests without the
-SDK can skip its tests;
+Separate custom-only jobs intentionally omit the SDK. The dev4 post-merge run
+passed all 11 hosted checks; see the exact revision and evidence in
+[current validation](docs/development.md#current-validation). Later changes still
+need their own checks. Local tests without the SDK can skip its tests;
 that does not qualify the default backend. Set `FABRIC_CONNECT_REQUIRE_SDK_TESTS=1`
 to make a missing SDK fail collection. Custom transport tests select
 `livy_client="custom"` explicitly and must continue to pass.
@@ -71,8 +72,12 @@ cleanup responsibilities.
 Maintainers manage versions and release artifacts. Do not upload to PyPI from a
 contribution branch. Follow the [release procedure](RELEASE.md) for publication.
 
-The [qualification record](docs/development.md#current-validation) includes the
-December 11 dual-backend live repeat and December 12 offline acceptance.
+The [qualification record](docs/development.md#current-validation) separates
+December 16 dev4 offline/hosted results, earlier dual-backend MLV live evidence,
+and the historical December 11/12 qualification. FMLV uses native SQL with
+schema-enabled lakehouse requirements. Streaming and SQL pass-through
+are independent constructor opt-ins; contributor live results are attributed
+separately, not presented as new maintainer live validation.
 When editing the [presentation](presentations/fabric-spark-livy-connect/README.md),
 regenerate PowerPoint and browser slides from their shared source and refresh
 the checked-in PDF. Keep its README introduction links working; presentation

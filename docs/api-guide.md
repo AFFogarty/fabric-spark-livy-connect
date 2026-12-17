@@ -1,4 +1,4 @@
-# Supported APIs and batch workloads
+# Supported APIs and workloads
 
 [Back to the quick start](../README.md)
 
@@ -8,8 +8,8 @@ and explicit custom transport; it does not expand the API subset below.
 
 ## How it works
 
-A preview Python connector for **SQL and batch DataFrame workloads on
-Microsoft Fabric Spark**. It uses the real OSS Spark Connect client and an
+A preview Python connector for **SQL, batch DataFrames and opt-in finite-trigger
+Structured Streaming on Microsoft Fabric Spark**. It uses the real OSS Spark Connect client and an
 automatically managed, authenticated local bridge to execute ordinary PySpark
 through existing Fabric Livy APIs. No remote adapter, hosted gateway, local Java,
 or Fabric platform changes are required.
@@ -23,14 +23,15 @@ explicit fallback. See [installation](installation.md#install) and [SDK migratio
 Use familiar Spark SQL and DataFrame APIs to discover data, run batch analytics,
 read and write remote data, manage views and table structure, and retrieve typed
 results locally. The connector also supports owned cache/checkpoint state,
-selected stateless ML transforms, and opt-in Python/pandas execution on compatible
-remote runtimes.
+selected stateless ML transforms, opt-in Python/pandas execution on compatible
+remote runtimes, and the finite-trigger streaming subset described below.
 
 ### Capabilities at a glance
 
 | Capability | What you can do |
 | --- | --- |
 | [SQL and DataFrame analytics](#dataframe-api-equivalent) | Filter, project, join, combine, aggregate, pivot and window data; inspect schemas and execution plans |
+| [SQL pass-through](#dataframe-api-equivalent) | Explicitly forward otherwise unsupported SQL to Fabric; eager, bounded, possibly mutating execution with local denied-family checks and no automatic replay |
 | [Expressions and broadcast](#analytics-expressions-generators-and-broadcast) | Use supported scalar functions, sequence/map/hash/random expressions, generator aliases and broadcast joins |
 | [Typed results](#dataframe-api-equivalent) | Retrieve rows, Arrow tables and pandas DataFrames, or iterate a bounded materialized result |
 | [Catalog and namespaces](#catalog-discovery) | Discover logical Fabric schemas, tables, views, columns and functions; use SQL `SHOW`/`DESCRIBE`, existence checks and namespace selection/setup |
@@ -240,10 +241,12 @@ Like SELECT, these reads execute on an action or analysis request. `.show()` is
 a bounded preview; `.collect()`, `.toArrow()`, and `.toPandas()` return complete
 results within configured row/byte limits or raise an error. Existing DataFrame
 projections/filters/limits can be applied to the result. Patterns use Spark's
-matching semantics, including qualified schema names. Other SHOW commands,
-parameterized SQL, multiple statements, NUL and `${...}` substitution in metadata
-remain rejected locally. Unsupported/malformed metadata receives a metadata-specific
-error, not an error listing SQL write statements.
+matching semantics, including qualified schema names. With the strict default,
+other SHOW commands and unsupported/malformed metadata are rejected locally with
+a metadata-specific error, not an error listing SQL write statements. The opt-in
+[SQL pass-through](#dataframe-api-equivalent) can forward otherwise unsupported
+commands; parameterized SQL, multiple statements, NUL and `${...}` substitution
+remain rejected in either mode.
 
 Run the metadata-only [SQL catalog example](../examples/catalog_sql.py):
 
@@ -303,7 +306,8 @@ SELECT/SHOW execution is lazy; schema/analysis and creation-time configuration r
 can contact Fabric before a display action. Unsupported syntax is rejected rather
 than rewritten. This validator is **not an authorization sandbox**.
 
-**SQL pass-through (opt-in).** With `FabricSparkSession(..., sql_passthrough=True)`,
+**SQL pass-through (opt-in; default `sql_passthrough=False`).**
+With `FabricSparkSession(..., sql_passthrough=True)`,
 a statement that every local validator rejects is not refused: `spark.sql(...)`
 runs it verbatim in Fabric, eagerly and exactly once, as a possibly mutating
 command, and returns its materialized result within the normal result limits.
@@ -315,7 +319,7 @@ work without a connector release. Consequences:
   as sanitized remote failures, which block further use of that client, instead
   of local `UNIMPLEMENTED` rejections; unconfirmed outcomes are never retried.
 - Pass-through SHOW/SELECT-like statements execute at `spark.sql()` time, not lazily.
-- Parameterized SQL, NUL, `${...}` variable substitution, statements over 256 KB
+- Parameterized SQL, NUL, `${...}` variable substitution, statements over 256,000 UTF-8 bytes
   and malformed `USE`/`CREATE SCHEMA` statements are still rejected locally.
 - These are **always** rejected locally, even with the opt-in:
   `SET`/`RESET` (they would bypass the `spark.conf` allowlist below),
@@ -330,6 +334,9 @@ work without a connector release. Consequences:
   end them differently, which could otherwise hide a denied statement.
 
 Without the opt-in (the default), unsupported syntax is rejected locally.
+Enabling pass-through does not enable streaming, Python execution or arbitrary
+session settings. Select each opt-in independently through the
+[constructor configuration](installation.md#configuration).
 
 `show()` uses Spark's remote formatter and returns a framed display string.
 Typed actions instead return bounded Arrow batches with the original Spark schema,
@@ -459,7 +466,7 @@ Python execution has a separate [opt-in contract](advanced-usage.md#opt-in-pytho
 
 `spark.sql(...)` accepts the documented Spark SQL for Fabric
 [materialized lake views](https://learn.microsoft.com/fabric/data-engineering/materialized-lake-views/create-materialized-lake-view)
-(MLVs):
+(MLVs, also referred to here as FMLV):
 
 - `CREATE [OR REPLACE] MATERIALIZED LAKE VIEW [IF NOT EXISTS] name ... AS query`.
   Optional parenthesized blocks hold data-quality constraints,
@@ -504,6 +511,10 @@ MLV statements outside this grammar, such as newer clauses, refresh modes or
 undocumented OneLake_Files options, are rejected locally with an MLV-specific error.
 With the opt-in [SQL pass-through](#dataframe-api-equivalent)
 (`sql_passthrough=True`), they run in Fabric, which accepts or rejects them.
+
+FMLV SQL does not require `allow_streaming=True`: native Fabric refresh is
+separate from `readStream`/`writeStream`. For generated-data validation, use the
+[FMLV lifecycle example](examples.md#validate-materialized-lake-views-with-generated-data).
 
 PySpark `@fmlv` decorator definitions are not available: Fabric re-executes their
 defining notebook during lineage refresh. Refresh schedules, execution definitions
@@ -637,13 +648,18 @@ with FabricSparkSession(
         .trigger(availableNow=True)
         .toTable("dbo.orders_copy")
     )
-    query.awaitTermination(600)
-    print(query.lastProgress.numInputRows if query.lastProgress else 0)
+    if not query.awaitTermination(600):
+        raise TimeoutError("The streaming query did not terminate within 600 seconds.")
+    progress = query.lastProgress
+    print(progress.numInputRows if progress is not None else 0)
 ```
 
 Each query starts in the background on the remote Spark driver of the owning
 Livy session. Running the same query again with the same checkpoint processes
 only new data: Spark keeps the query `id` and assigns a new `runId`.
+
+For runnable generated-data table/restart and file-source/path-sink scenarios,
+see the [streaming examples and safety instructions](examples.md#run-the-finite-trigger-streaming-examples).
 
 ### Streaming sources
 

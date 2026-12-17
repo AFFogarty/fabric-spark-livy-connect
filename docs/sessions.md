@@ -40,6 +40,9 @@ with FabricSparkSession(
 - HC does not use the classic cross-process session cache. Leave
   `livy_session_reuse=False` (the default); explicitly combining HC and classic
   reuse is rejected rather than silently ignored.
+- HC cannot run Structured Streaming. Combining `high_concurrency=True` with
+  `allow_streaming=True` is rejected locally before acquisition. Use a dedicated
+  classic session for the [finite-trigger streaming subset](api-guide.md#structured-streaming-phase-1-opt-in).
 - Always close the client. Cleanup attempts cancellation of a known unfinished
   statement and requests deletion of only its HC allocation, never the underlying
   shared Spark session. Cleanup failures are explicit; Fabric controls completion
@@ -179,6 +182,14 @@ Reuse does not retain a failed or uncertain Livy context: close attempts to dele
 that owned session instead. This applies even when `livy_session_reuse=True`;
 the setting is not a request to keep failed work alive. See
 [cleanup and troubleshooting](troubleshooting.md#session-cleanup-and-troubleshooting).
+
+Starting a streaming query also makes the session ineligible for warm retention,
+even after the query terminates and even with `livy_session_reuse=True`. Healthy,
+idle close stops owned active queries and deletes the session; an unhealthy or
+uncertain session is deleted directly. Checkpoint files remain in remote storage.
+After a clean stop, a new dedicated client can start a compatible query using the
+same checkpoint; it cannot reattach to an old running query or recover its handle.
+See [streaming lifetime and limits](api-guide.md#lifetime-cost-and-limits).
 
 Windows metadata lives under `%LOCALAPPDATA%\fabric-spark-livy-connect\sessions`;
 elsewhere it uses `$XDG_CACHE_HOME/fabric-spark-livy-connect/sessions` or

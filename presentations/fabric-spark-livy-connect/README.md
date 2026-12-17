@@ -1,19 +1,24 @@
 # Fabric Spark Livy Connect presentation
 
-A 9-slide, approximately 9-11 minute presentation for developers and leaders,
-organized around current capabilities and their runtime requirements.
+A refreshed 11-slide, approximately 11-13 minute presentation for developers and
+leaders, covering SQL/batch workloads, Fabric materialized lake views (FMLV) and
+opt-in finite-trigger Structured Streaming as of December 17, 2026.
 
-**Current qualification, December 12, 2026:** `livy_client="sdk"` remains the
-default; the recorded full offline acceptance passed **3,868 tests** with the
-SDK installed and required. The separate December 11 live repeat passed
-**43 SDK and 43 custom cases**, with one expected incompatible-runtime skip per
-backend, plus **46 expanded example/check/cleanup stages**. All 14 Python entry
-points and the SQL example ran; owned-resource cleanup completed.
-Hosted release-revision results remain unverified here. Historical evidence
-below is explicitly labeled, not added to current totals.
-See [current validation](../../docs/development.md#current-validation).
+The PowerPoint, browser deck and PDF share one source. Slides 9 and 10 explain
+FMLV SQL and streaming respectively, including runtime, checkpoint and ownership
+limits. The deck is a supported-subset overview, not full Spark Connect parity.
+Use the [API guide](../../docs/api-guide.md#supported-scope) for exact coverage.
 
-- **[View PDF on GitHub](Fabric-Spark-Livy-Connect.pdf):** all 9 slides, with selectable
+**Recorded dev4 qualification, December 16:** `livy_client="sdk"` remains the
+default; **4,551 SDK offline passes**, **2,078 SDK-free passes / 47 expected
+skips**, and **all 11 public hosted checks passed**. Earlier dual-backend FMLV
+live evidence and contributor streaming results are separately attributed in
+[current validation](../../docs/development.md#current-validation).
+This presentation refresh does not run new live tests, qualify the new streaming
+examples on Fabric or change the approved wheel bytes. The historical December
+11/12 record below remains preserved, not added to current totals.
+
+- **[View PDF on GitHub](Fabric-Spark-Livy-Connect.pdf):** all 11 slides, with selectable
   text; no download or PowerPoint installation needed for GitHub's PDF preview.
 - **[PowerPoint](Fabric-Spark-Livy-Connect.pptx):** editable text/shapes and speaker notes.
 - **[Browser presentation](index.html):** opens locally and works offline without
@@ -62,12 +67,12 @@ the repository root in a dedicated environment:
 
 ```powershell
 python -m pip install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-python -m pip install .\dist\fabric_spark_livy_connect-1.0.1.dev4-py3-none-any.whl
+python -m pip install .\dist\fabric_spark_livy_connect-1.0.1.dev5-py3-none-any.whl
 python -m pip check
 ```
 
 Other dependencies still download from the configured index; this is not a
-complete offline bundle. The connector's `1.0.1.dev4` development handoff is not an
+complete offline bundle. The connector's `1.0.1.dev5` development handoff is not an
 official Microsoft release or a new PyPI publication. Source identity and upgrades are in
 the [SDK guide](../../docs/installation.md#fabric-livy-sdk-default).
 
@@ -84,9 +89,10 @@ and support limitations remain unchanged by including its wheel.
 
 ## Current capabilities
 
-The nine-slide visual design is shared by all three formats. Slides 1-7 cover
+The eleven-slide visual design is shared by all three formats. Slides 1-7 cover
 the developer workflow, architecture, value, and session modes; slide 8 covers
-catalog/readers, and slide 9 closes with a focused pilot. The capability reference
+catalog/readers, slide 9 covers FMLV, slide 10 covers streaming, and slide 11
+closes with a focused pilot. The capability reference
 below also covers supported functionality beyond the shortened slide sequence.
 
 - **Schema, typed results, and local DataFrames:** schema/explain requests,
@@ -123,10 +129,31 @@ below also covers supported functionality beyond the shortened slide sequence.
   Delta requires column mapping. View `IF NOT EXISTS` applies only to persistent,
   non-replacing creation. Supported forms do not imply every provider/runtime
   combination is compatible.
+- **Fabric materialized lake view SQL (FMLV):** create/replace, refresh including
+  `FULL`, inspect, rename and drop through `spark.sql()`. Supported constraints,
+  refresh hints, partitions and the OneLake_Files subset retain the
+  [SQL contract](../../docs/api-guide.md#fabric-materialized-lake-views).
+  Requires a schema-enabled lakehouse, capable runtime and permissions.
+  Fabric owns lineage and refresh; notebook `@fmlv` definitions and refresh
+  scheduling are not connector APIs. FMLV SQL does not require streaming opt-in.
+- **Finite-trigger Structured Streaming:** independent `allow_streaming=True`
+  opt-in, dedicated classic sessions, `availableNow`/`once` triggers, explicit
+  remote checkpoints, supported Delta/file sources and table/path sinks.
+  Owned query status/progress/wait/stop is supported; trusted `foreachBatch`
+  additionally requires `allow_python_udfs=True` and compatible dependencies.
+  No HC, unbounded triggers or SQL `STREAM` relations. A wait timeout does not
+  stop a query; streaming sessions are never warm-retained. See the
+  [streaming contract](../../docs/api-guide.md#structured-streaming-phase-1-opt-in).
+- **SQL pass-through:** independent `sql_passthrough=True` opt-in for otherwise
+  unsupported SQL. Commands execute eagerly, once, with bounded materialized
+  results and denied-family checks, even when they look read-only. This is not
+  an authorization sandbox or automatic retry mechanism.
 - **Classic reuse and High Concurrency:** explicit healthy classic warm reuse,
   or HC with an owned allocation and isolated REPL per client. Fabric controls
   shared compute and packing; matching optional tags do not guarantee affinity.
   HC rejects classic reuse and never uses the classic session cache.
+  It also rejects `allow_streaming=True`; a classic session that started a
+  stream is never retained for reuse, even after the query terminates.
 - **Debugger-safe execution and logging:** a managed helper process can host
   the local bridge; logging and Log Explorer support diagnosis. These do not
   alter remote execution or retry semantics.
@@ -166,16 +193,30 @@ See the [root README](../../README.md) and
   cleanup budget. Cleanup failures surface. If operation and cleanup both fail,
   both errors are preserved, operation first, in `ExceptionGroup` or
   `BaseExceptionGroup` as appropriate.
-- Persistent example mutations require `allow_writes=True`, a dedicated
-  namespace, and UUID-based names. There is no speculative cleanup after a failed
-  or uncertain mutation. Optional `run_persistent_lifecycle(...,
+- Persistent example mutations require the example's explicit `allow_writes=True`
+  or `--allow-writes` authorization and UUID-based disposable targets. Failed
+  mutations are not replayed; the streaming example preserves checkpoints when
+  workload-session closure is unconfirmed. Optional `run_persistent_lifecycle(...,
   column_mapping=True)` creates only a new UUID-named Delta table with name
   column mapping and reader/writer protocols **2/5**; it never upgrades an
   existing table.
 
 ## Verification and runtime qualification
 
-### Current qualification
+### Current dev4 evidence
+
+The December 16 handoff passed the recorded installed-wheel SDK/custom offline
+suites, two matching canonical builds and all 11 public post-merge hosted checks.
+Earlier dev2 FMLV validation passed **50 live cases and one expected skip per
+backend**; its generated-data example also passed with SDK and custom and
+verified cleanup. This is not fresh live acceptance of dev4's streaming path.
+Contributor streaming live evidence remains attributed in the
+[current validation record](../../docs/development.md#current-validation).
+Rebuilding this deck does not run Fabric. The root README is embedded in wheel
+metadata, so its later edits require a new versioned artifact before promotion;
+do not overwrite the approved dev4 handoff.
+
+### December 12 qualification snapshot
 
 The December 12 full offline run passed **3,868**, with SDK-required collection,
 all four live modules excluded, and 11 upstream pandas deprecation warnings.
@@ -210,17 +251,20 @@ integrity, embedded-license and metadata validation. Ruff, mypy, source and whee
 builds passed. These checks overlap the full-suite snapshot and are not added
 to its total. Rebuilding this presentation does not rerun live workloads.
 
-Local qualification is **Windows/Python 3.13.17**. Azure CLI and supplied-token
+Local qualification in this snapshot is **Windows/Python 3.13.17**. Azure CLI and supplied-token
 paths were exercised, not every identity registration. Passing hosted SDK
-**Windows/Linux x Python 3.11-3.13** results for the release revision remain
-unverified here; other identity/provider combinations and sustained load/cost qualification
+**Windows/Linux x Python 3.11-3.13** results for that release revision were still
+unverified then; other identity/provider combinations and sustained load/cost qualification
 remain separate. Baseline/custom-backend evidence does not certify SDK behavior
 on untested platforms.
 
-Private integration is complete. A separate local independent-history candidate
-was prepared but not published; these later edits require a fresh reviewed
-snapshot. SDK redistribution approval, release-version selection, verified hosted
-results and public setup remain gates in the [release policy](../../RELEASE.md).
+At that snapshot, private integration was complete and a separate local
+independent-history candidate was prepared but not published. SDK redistribution
+approval, release-version selection, verified hosted results and public setup
+were still gates in that preparation record. The later public dev4 integration
+and verified hosted results are recorded in
+[current validation](../../docs/development.md#current-validation); future
+publication still follows the [release policy](../../RELEASE.md).
 
 ### Historical initial SDK evidence
 
@@ -320,6 +364,23 @@ authentication, or session creation. This does not check remote permissions or
 availability. [customer_analysis.py](../../examples/customer_analysis.py)
 requires an accessible `sf1.store_sales` table.
 
+For the newer feature demos, use the generated-data applications after explicit
+approval; both consume Fabric capacity and create disposable data:
+
+```powershell
+python examples\materialized_lake_views_validation.py --allow-writes
+python examples\structured_streaming.py --allow-writes
+```
+
+The [FMLV validation](../../examples/materialized_lake_views_validation.py)
+checks exact aggregates across refreshes. The
+[streaming examples](../../examples/structured_streaming.py) verify Delta-table
+checkpoint restart and explicit-schema Parquet-to-JSON output. They print
+generated names and verify cleanup; `--scenario table` or `--scenario files`
+selects one streaming scenario. Neither importing these modules nor `--help`
+creates a session. The new streaming sample has offline checks, not a new
+maintainer live acceptance result.
+
 For an HC survivor-and-cleanup demo:
 
 ```powershell
@@ -346,21 +407,30 @@ npm run build
 
 Then open the generated PowerPoint in desktop PowerPoint and use **File > Export >
 Create PDF/XPS** to replace [the checked-in PDF](Fabric-Spark-Livy-Connect.pdf).
-Export all 9 visible slides, not speaker-note pages; preserve selectable text
+Export all 11 visible slides, not speaker-note pages; preserve selectable text
 and document structure tags. The current PDF uses native PowerPoint export.
 The browser's **Print / PDF** button is an alternative; verify all-slide print
 layout and page size if using it. `npm run build` alone does not refresh the PDF.
 
 The generator checks slide bounds and nonempty notes. Validate that both outputs
-contain **9 slides and 9 notes**, and that PowerPoint XML/relationship parts
+contain **11 slides and 11 notes**, and that PowerPoint XML/relationship parts
 parse. Browser checks should cover text fit, navigation, notes, and print layout.
 The build also marks visible PowerPoint titles for screen readers, places them
 first in reading order, and marks non-text decorative shapes; these metadata
 changes do not alter the visible slide design.
 These presentation checks do not execute connector tests or contact Fabric.
-Check the exported PDF for 9 landscape pages, readable non-clipped text, and
+Check the exported PDF for 11 landscape pages, readable non-clipped text, and
 the retained slide order. Native export and structural audits do not
 constitute full accessibility certification or physical-printing qualification.
+
+The December 17 refresh passed the generator's geometry/notes checks and native
+PowerPoint text bounds with a three-point font-bearing tolerance. All **11
+landscape PDF pages** retain every visible PowerPoint text line; all **60
+OOXML/relationship parts** parse. Browser checks found **no text-box overflow
+across 162 text boxes**; Home/End/arrows, notes toggling and all-11-slide print
+visibility passed. Feature slides were also inspected in native PNG renders.
+Titles, reading order and decorative-shape metadata passed structural checks;
+this is not full accessibility certification. No Fabric execution was involved.
 
 Historical SDK-refresh presentation checks passed: 14 slides and notes in each output,
 no browser text-box overflow across 209 text boxes, no detected text-range
