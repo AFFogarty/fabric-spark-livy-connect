@@ -15,11 +15,13 @@ LIVE_FLAGS = (
     "FABRIC_CONNECT_LIVE_WRITE_TESTS",
     "FABRIC_CONNECT_LIVE_ADVANCED_TESTS", "FABRIC_CONNECT_LIVE_MLV_TESTS",
     "FABRIC_CONNECT_LIVE_STREAMING_TESTS", "FABRIC_CONNECT_LIVE_REATTACH_TESTS",
+    "FABRIC_CONNECT_LIVE_PIPELINE_TESTS",
 )
 LIVE_MODULES = (
     "test_live_batch_analytics.py", "test_live_hc.py", "test_live_writes.py",
     "test_live_advanced.py", "test_live_materialized_views.py", "test_live_streaming.py",
     "test_live_reattach.py",
+    "test_live_pipelines.py",
 )
 
 
