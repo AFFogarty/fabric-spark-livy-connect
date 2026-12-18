@@ -21,6 +21,26 @@ $env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
 
 ### Current validation
 
+The `1.0.1.dev6` handoff fixes Python `Decimal` literal precision in expressions
+and write predicates. It widens the pinned client's declared precision/scale
+without silently rounding and rejects values beyond Spark's 38-digit limit.
+The SDK remains `0.1.0.dev2`. Earlier qualification records below retain their
+original versions and are not relabeled as dev6 results.
+
+**Recorded December 18, 2026, for the dev6 wheel pair:**
+
+| Validation surface | Verified result |
+| --- | --- |
+| Fresh installed SDK + connector, Windows/Python 3.13.17 | **4,589 passed**, zero skips; 11 upstream pandas warnings |
+| Fresh SDK-free compatibility environment | **2,105 passed, 47 expected SDK-only skips** |
+| Static and canonical handoff checks | Ruff and mypy passed (35 source files); two independent sdist-derived wheels matched; strict Twine, approved SDK identity, exact handoff, isolated imports and dependency checks passed |
+| Explicitly authorized SDK live Decimal checks | **2 passed**: exact literals, filtering and arithmetic, plus disposable Delta merge and conditional overwrite; owned resources cleaned up |
+
+These are local results for the exact dev6 artifact, not full dual-backend live
+qualification or hosted-matrix results. Hosted PR/main checks independently gate
+publication. The connector wheel SHA-256 is
+`e2c511052501a7229c6c59881dbcabdc880b4d6149511dc133ec2c145534711a`.
+
 The `1.0.1.dev5` handoff refreshes README metadata, feature documentation,
 presentations and generated-data streaming examples. Package runtime bytes are
 unchanged from dev4 except for `__version__`; its qualification is recorded

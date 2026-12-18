@@ -1487,7 +1487,19 @@ class _Compiler:
                 raise UnsupportedOperationError("Unsupported decimal literal precision/scale.")
             if decimal.precision == 0:
                 raise UnsupportedOperationError("Unsupported decimal literal precision.")
-            return f"_f.lit({decimal.value!r}).cast('decimal({decimal.precision},{decimal.scale})')"
+            # The pinned client declares every Decimal as decimal(10,0), whatever its digits.
+            # Treat that as a minimum and widen it to fit the value, as a Connect server does;
+            # casting to the declared type would round 1.23 to 1.
+            _, digits, exponent = number.as_tuple()
+            assert isinstance(exponent, int)  # Only NaN and infinity have other exponents.
+            scale = max(decimal.scale, -exponent)
+            precision = max(decimal.precision, max(len(digits) + exponent, 0) + scale)
+            if precision > 38:
+                raise UnsupportedOperationError(
+                    "Decimal literals support at most 38 digits; round the value first, "
+                    "for example with Decimal.quantize()."
+                )
+            return f"_f.lit({decimal.value!r}).cast('decimal({precision},{scale})')"
         raise UnsupportedOperationError(f"Unsupported DataFrame literal: {kind}.")
 
     def datatype(self, value: types.DataType, depth: int) -> str:
