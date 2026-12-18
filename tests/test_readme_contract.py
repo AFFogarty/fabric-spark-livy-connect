@@ -67,7 +67,8 @@ DEFAULTS = {
     "authentication": "azure-cli", "debugger_safe": None,
     "allow_python_udfs": False, "max_python_udf_bytes": 262_144,
     "allow_streaming": False,
-    "sql_passthrough": False,
+    "sql_passthrough": False, "allow_pipelines": False,
+    "pipeline_error_detail": "sanitized", "allow_fabric_streaming_tables": False,
     "checkpoint_storage_root": None, "max_remote_objects": 128,
     "max_remote_plan_bytes": 1_048_576,
 }

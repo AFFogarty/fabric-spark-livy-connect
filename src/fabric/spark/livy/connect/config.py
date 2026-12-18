@@ -7,6 +7,8 @@ from uuid import UUID
 
 REATTACH_MODES = ("off", "auto", "require", "new")
 _REATTACH_SLOT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+# The smallest result bound with which every pipeline poll and start result can fit.
+MIN_PIPELINE_RESULT_BYTES = 16_384
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,9 @@ class FabricConfig:
     reattach_slot: str = "default"
     keepalive_interval: float | None = None
     detach_on_interrupt: bool = False
+    allow_pipelines: bool = False
+    pipeline_error_detail: str = "sanitized"
+    allow_fabric_streaming_tables: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.livy_client, str) or self.livy_client not in {"custom", "sdk"}:
@@ -76,6 +81,14 @@ class FabricConfig:
             raise ValueError("sql_passthrough must be boolean.")
         if type(self.allow_streaming) is not bool:
             raise ValueError("allow_streaming must be boolean.")
+        if type(self.allow_pipelines) is not bool:
+            raise ValueError("allow_pipelines must be boolean.")
+        if not isinstance(self.pipeline_error_detail, str) or self.pipeline_error_detail not in {
+            "sanitized", "full",
+        }:
+            raise ValueError("pipeline_error_detail must be 'sanitized' or 'full'.")
+        if type(self.allow_fabric_streaming_tables) is not bool:
+            raise ValueError("allow_fabric_streaming_tables must be boolean.")
         for name, maximum in (
             ("max_remote_objects", 4096), ("max_remote_plan_bytes", 16_777_216),
             ("max_python_udf_bytes", 16_777_216),
@@ -122,6 +135,18 @@ class FabricConfig:
                 "keepalive_interval cannot be combined with high_concurrency=True: activity "
                 "in one REPL would also extend the shared HC compute."
             )
+        if self.high_concurrency and self.allow_pipelines:
+            raise ValueError(
+                "allow_pipelines=True requires a dedicated session; it cannot be combined "
+                "with high_concurrency=True."
+            )
+        # Pipeline start/stop are not journaled as mutations and runs have no reattach
+        # handle; journal them and design detached runs before lifting this rule.
+        if self.allow_pipelines and self.reattach != "off":
+            raise ValueError(
+                "allow_pipelines=True cannot be combined with reattach yet; a running "
+                "pipeline has no reattach handle."
+            )
         if self.session_tag is not None:
             if not isinstance(self.session_tag, str) or not self.session_tag.strip():
                 raise ValueError("session_tag must be a non-empty, non-blank string when supplied.")
@@ -165,6 +190,11 @@ class FabricConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer.")
+        if self.allow_pipelines and self.max_result_bytes < MIN_PIPELINE_RESULT_BYTES:
+            raise ValueError(
+                "allow_pipelines=True requires max_result_bytes of at least "
+                f"{MIN_PIPELINE_RESULT_BYTES} so every pipeline event poll fits."
+            )
 
     @property
     def livy_url(self) -> str:

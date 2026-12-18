@@ -70,6 +70,14 @@ class FabricSparkSession(SparkSession):
     Spark SQL outside the validated subset is rejected locally unless
     sql_passthrough=True, which runs it verbatim in Fabric (eagerly, once);
     security-sensitive statement families stay rejected even then.
+    allow_pipelines=True accepts Spark Declarative Pipelines (SQL and Python definitions)
+    on a dedicated session; see the spark-pipelines command and
+    fabric.spark.livy.connect.pipeline_cli.run_pipeline. pipeline_error_detail="full"
+    relays Spark's full pipeline error messages, which can include data values and paths.
+    allow_fabric_streaming_tables=True lets spark.sql() run Fabric's own streaming-table
+    statements (CREATE/REFRESH STREAMING TABLE ... KAFKA_ENDPOINT); they start
+    Fabric-managed ingestion jobs that outlive this session and close(), consume capacity
+    until dropped, and are not covered by allow_streaming.
     """
 
     def __init__(
@@ -96,6 +104,9 @@ class FabricSparkSession(SparkSession):
         allow_python_udfs: bool = False,
         max_python_udf_bytes: int = 262_144,
         allow_streaming: bool = False,
+        allow_pipelines: bool = False,
+        pipeline_error_detail: str = "sanitized",
+        allow_fabric_streaming_tables: bool = False,
         adapter_log_directory: str | Path | None = None,
         session_timeout: float = 600.0,
         execution_timeout: float = 600.0,
@@ -139,6 +150,9 @@ class FabricSparkSession(SparkSession):
             allow_python_udfs=allow_python_udfs,
             max_python_udf_bytes=max_python_udf_bytes,
             allow_streaming=allow_streaming,
+            allow_pipelines=allow_pipelines,
+            pipeline_error_detail=pipeline_error_detail,
+            allow_fabric_streaming_tables=allow_fabric_streaming_tables,
             session_timeout=session_timeout,
             execution_timeout=execution_timeout,
             request_timeout=request_timeout,

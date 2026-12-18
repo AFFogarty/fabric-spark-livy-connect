@@ -651,6 +651,66 @@ def test_release_until_pending_operation_is_noop(
         assert len(calls) == 1
 
 
+class _StreamContext:
+    """A live server context for driving ``_stream`` and RPCs without a channel."""
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+
+    def invocation_metadata(self) -> list[tuple[str, str]]:
+        return [("authorization", f"Bearer {self.token}")]
+
+    def is_active(self) -> bool:
+        return True
+
+    def abort(self, code: grpc.StatusCode, details: str) -> None:
+        raise AssertionError(f"{code}: {details}")
+
+    def abort_with_status(self, status: object) -> None:
+        raise AssertionError(str(status))
+
+
+def test_late_release_until_never_skips_responses_of_a_live_stream() -> None:
+    """A pipeline run publishes events before completion; a release_until that trims the
+    retained responses after completion must not shift the stream's position."""
+    with bridge_stub() as (_, bridge, _, session_id):
+        service = bridge._service
+        context = _StreamContext(service.token)
+        operation_id = str(uuid4())
+        operation = _Operation(b"start-run")
+        service.operations[operation_id] = operation
+
+        def response(name: str) -> pb.ExecutePlanResponse:
+            return pb.ExecutePlanResponse(
+                session_id=session_id, operation_id=operation_id, response_id=name,
+            )
+
+        events = [response(f"e{index}") for index in range(1, 6)]
+        with service.lock:
+            operation.responses = tuple(events)
+        stream = service._stream(operation, context)
+        received = [next(stream) for _ in events]
+        tail = [response("e6"), response("result"), response("complete")]
+        with service.lock:
+            operation.responses = (*operation.responses, *tail)
+        operation.ready.set()
+        # The client acknowledges what it saw before the stream thread resumes.
+        release = pb.ReleaseExecuteRequest(session_id=session_id, operation_id=operation_id)
+        release.release_until.response_id = "e5"
+        service.ReleaseExecute(release, context)  # type: ignore[arg-type]
+        received.extend(stream)
+        assert [item.response_id for item in received] == [
+            "e1", "e2", "e3", "e4", "e5", "e6", "result", "complete",
+        ]
+        # Reattaching after the release still resumes after the acknowledged response.
+        assert [
+            item.response_id for item in service._stream(operation, context, "e5")  # type: ignore[arg-type]
+        ] == ["e6", "result", "complete"]
+        assert [
+            item.response_id for item in service._stream(operation, context, "e6")  # type: ignore[arg-type]
+        ] == ["result", "complete"]
+
+
 def test_release_session_allow_reconnect_is_rejected_before_cleanup() -> None:
     with bridge_stub() as (backend, _, stub, session_id):
         request = pb.ReleaseSessionRequest(session_id=session_id, allow_reconnect=True)

@@ -189,6 +189,9 @@ def _decode_request(
             max_python_udf_bytes=_integer(config["max_python_udf_bytes"]),
             sql_passthrough=_boolean(config["sql_passthrough"]),
             allow_streaming=_boolean(config["allow_streaming"]),
+            allow_pipelines=_boolean(config["allow_pipelines"]),
+            pipeline_error_detail=_required_string(config["pipeline_error_detail"]),
+            allow_fabric_streaming_tables=_boolean(config["allow_fabric_streaming_tables"]),
             session_timeout=_number(config["session_timeout"]),
             execution_timeout=_number(config["execution_timeout"]),
             request_timeout=_number(config["request_timeout"]),
@@ -341,7 +344,10 @@ class ProcessBridge:
             self._process = subprocess.Popen(
                 [sys.executable, "-m", "fabric.spark.livy.connect.worker"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                bufsize=0, close_fds=True, **(_own_process_group() if self._tracked else {}),
+                bufsize=0, close_fds=True,
+                # Tracked and pipeline helpers leave the console's process group: Ctrl-C
+                # reaches them only through the owner (detach/close or the Interrupt RPC).
+                **(_own_process_group() if self._tracked or config.allow_pipelines else {}),
             )
         except (OSError, ValueError):
             raise FabricSparkError(

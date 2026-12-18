@@ -31,6 +31,9 @@ dependencies = [
     "python-dotenv>=1.1,<2",
 ]
 
+[project.scripts]
+spark-pipelines = "fabric.spark.livy.connect.pipeline_cli:main"
+
 [project.urls]
 Documentation = "https://github.com/arshadali-dev/fabric-spark-livy-connect#readme"
 Repository = "https://github.com/arshadali-dev/fabric-spark-livy-connect"
