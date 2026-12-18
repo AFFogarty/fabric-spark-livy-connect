@@ -9,14 +9,22 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from queue import Empty, Queue
-from typing import IO, cast
+from typing import IO, Any, cast
 
 from fabric.spark.livy.connect.config import FabricConfig
-from fabric.spark.livy.connect.errors import FabricSparkError
+from fabric.spark.livy.connect.errors import REATTACH_REASONS, FabricReattachError, FabricSparkError
+from fabric.spark.livy.connect.session_reattach import (
+    LIVY_ID,
+    ReattachInfo,
+    decode_operation,
+    encode_operation,
+    validate_keep_alive_for,
+)
 
 _PROTOCOL_VERSION = 1
 _MAX_REQUEST_BYTES = 131_072
 _MAX_RESPONSE_BYTES = 4096
+_MAX_CONTROL_BYTES = 1024
 _STARTUP_TIMEOUT = 30.0
 _CLOSE_TIMEOUT = 65.0
 _TERMINATE_TIMEOUT = 5.0
@@ -29,6 +37,11 @@ _STARTUP_ERRORS = {
     ),
     "backend": "The isolated bridge could not initialize Livy. Check the session configuration.",
     "bridge": "The isolated bridge could not bind its endpoint. Check local loopback access.",
+    "reattach": "The isolated bridge could not attach the tracked session.",
+}
+_CONTROL_ERRORS = {
+    "detach": "The isolated bridge could not detach; the session remains open.",
+    "acknowledge": "The isolated bridge could not acknowledge the reattach fence.",
 }
 _CLEANUP_ERROR = (
     "Isolated bridge cleanup could not be confirmed; its Fabric Livy session may remain "
@@ -78,7 +91,10 @@ def _invalid_constant(_value: str) -> object:
 
 
 def _read_message(stream: IO[bytes], limit: int) -> dict[str, object]:
-    raw = stream.readline(limit + 1)
+    return _parse_message(stream.readline(limit + 1), limit)
+
+
+def _parse_message(raw: bytes, limit: int) -> dict[str, object]:
     if not raw or len(raw) > limit or not raw.endswith(b"\n"):
         raise _ProtocolError()
     try:
@@ -142,6 +158,10 @@ def _number(value: object) -> float:
     return cast(float, value)
 
 
+def _optional_number(value: object) -> float | None:
+    return None if value is None else _number(value)
+
+
 def _decode_request(
     message: dict[str, object],
 ) -> tuple[FabricConfig, CredentialOptions, str | None]:
@@ -179,6 +199,10 @@ def _decode_request(
             max_result_bytes=_integer(config["max_result_bytes"]),
             max_local_rows=_integer(config["max_local_rows"]),
             max_local_bytes=_integer(config["max_local_bytes"]),
+            reattach=_required_string(config["reattach"]),
+            reattach_slot=_required_string(config["reattach_slot"]),
+            keepalive_interval=_optional_number(config["keepalive_interval"]),
+            detach_on_interrupt=_boolean(config["detach_on_interrupt"]),
         )
         options = CredentialOptions(
             authentication=_required_string(credentials["authentication"]),
@@ -209,21 +233,86 @@ def _request(
     return message
 
 
-def _ready(message: dict[str, object]) -> str:
-    if message.get("status") == "error":
-        _keys(message, {"status", "code"})
-        code = message["code"]
-        if not isinstance(code, str) or code not in _STARTUP_ERRORS:
+def _error(message: dict[str, object], codes: dict[str, str]) -> FabricSparkError:
+    """Rebuild a typed error from codes only; free text never crosses the boundary."""
+    if set(message) == {
+        "status", "code", "reason", "session_id", "previous_livy_session_id",
+        "previous_operation",
+    }:
+        reason = message["reason"]
+        session_id, previous_id = message["session_id"], message["previous_livy_session_id"]
+        if (
+            message["code"] != "reattach" or not isinstance(reason, str)
+            or reason not in REATTACH_REASONS
+            or any(
+                value is not None and (not isinstance(value, str) or not LIVY_ID.fullmatch(value))
+                for value in (session_id, previous_id)
+            )
+        ):
             raise _ProtocolError()
-        raise FabricSparkError(_STARTUP_ERRORS[code])
-    _keys(message, {"status", "connection"})
+        try:
+            operation = decode_operation(message["previous_operation"])
+        except ValueError:
+            raise _ProtocolError() from None
+        return FabricReattachError(
+            reason, session_id=cast(str | None, session_id),
+            previous_livy_session_id=cast(str | None, previous_id),
+            previous_operation=operation,
+        )
+    _keys(message, {"status", "code"})
+    code = message["code"]
+    if not isinstance(code, str) or code not in codes:
+        raise _ProtocolError()
+    return FabricSparkError(codes[code])
+
+
+def _reattach_error(error: FabricReattachError) -> dict[str, object]:
+    return {
+        "status": "error", "code": "reattach", "reason": error.reason,
+        "session_id": error.session_id,
+        "previous_livy_session_id": error.previous_livy_session_id,
+        "previous_operation": encode_operation(error.previous_operation),
+    }
+
+
+def _ready(
+    message: dict[str, object], *, tracked: bool = False,
+) -> str | tuple[str, ReattachInfo]:
+    if message.get("status") == "error":
+        raise _error(message, _STARTUP_ERRORS)
+    _keys(message, {"status", "connection", "reattach"} if tracked else {"status", "connection"})
     connection = message["connection"]
     if message["status"] != "ready" or not isinstance(connection, str):
         raise _ProtocolError()
     match = _CONNECTION.fullmatch(connection)
     if match is None or not 1 <= int(match[1]) <= 65_535:
         raise _ProtocolError()
-    return connection
+    if not tracked:
+        return connection
+    try:
+        return connection, ReattachInfo.from_message(message["reattach"])
+    except ValueError:
+        raise _ProtocolError() from None
+
+
+def _handshake_timeout(config: FabricConfig) -> float:
+    # Attach may wait for the slot, an idle session, an earlier statement and two probes;
+    # reattach="new" gives the replacement a full session_timeout after abandoning.
+    return (
+        2 * config.session_timeout + 2 * config.execution_timeout
+        + 4 * config.request_timeout + _STARTUP_TIMEOUT
+    )
+
+
+def _control_timeout(config: FabricConfig) -> float:
+    return config.session_timeout + config.execution_timeout + 4 * _STARTUP_TIMEOUT
+
+
+def _own_process_group() -> dict[str, Any]:
+    """Keep a terminal Ctrl+C from a tracked helper; its owner decides close or detach."""
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
 
 
 class ProcessBridge:
@@ -243,11 +332,16 @@ class ProcessBridge:
         self._closed = False
         self._close_lock = threading.Lock()
         self._responses: Queue[dict[str, object] | None] = Queue()
+        self._config = config
+        self._tracked = config.reattach != "off"
+        self._detached = False
+        self._control_lock = threading.Lock()
+        self.reattach_info: ReattachInfo | None = None
         try:
             self._process = subprocess.Popen(
                 [sys.executable, "-m", "fabric.spark.livy.connect.worker"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                bufsize=0, close_fds=True,
+                bufsize=0, close_fds=True, **(_own_process_group() if self._tracked else {}),
             )
         except (OSError, ValueError):
             raise FabricSparkError(
@@ -259,7 +353,21 @@ class ProcessBridge:
         )
         try:
             self._reader.start()
-            self._connection = _ready(self._receive(_STARTUP_TIMEOUT))
+            if self._tracked:
+                # The attach handshake has its own deadline, not the 30-second startup bound.
+                started = self._receive(_STARTUP_TIMEOUT)
+                if started.get("status") == "error":
+                    raise _error(started, _STARTUP_ERRORS)
+                _keys(started, {"status"})
+                if started["status"] != "attaching":
+                    raise _ProtocolError()
+                ready = _ready(self._receive(_handshake_timeout(config)), tracked=True)
+                assert isinstance(ready, tuple)
+                self._connection, self.reattach_info = ready
+            else:
+                connection = _ready(self._receive(_STARTUP_TIMEOUT))
+                assert isinstance(connection, str)
+                self._connection = connection
             self.check_alive()
         except FabricSparkError:
             self._closed = True
@@ -287,6 +395,12 @@ class ProcessBridge:
         try:
             _write_message(stdin, request, _MAX_REQUEST_BYTES)
             request.clear()
+            if self._tracked:
+                # Tracked helpers answer control requests until they report "closed".
+                while raw := stdout.readline(_MAX_RESPONSE_BYTES + 1):
+                    self._responses.put(_parse_message(raw, _MAX_RESPONSE_BYTES))
+                self._responses.put(None)
+                return
             self._responses.put(_read_message(stdout, _MAX_RESPONSE_BYTES))
             closed = _read_message(stdout, _MAX_RESPONSE_BYTES)
             if stdout.read(1):
@@ -317,12 +431,73 @@ class ProcessBridge:
         self.check_alive()
         return self._connection
 
+    def _control(self, message: dict[str, object]) -> dict[str, object]:
+        assert self._process.stdin is not None
+        self.check_alive()
+        try:
+            _write_message(self._process.stdin, message, _MAX_CONTROL_BYTES)
+        except (OSError, ValueError):
+            raise FabricSparkError(
+                "The isolated bridge is not running. Create a new session; do not retry "
+                "an action whose remote outcome is unknown."
+            ) from None
+        return self._receive(_control_timeout(self._config))
+
+    @staticmethod
+    def _invalid() -> FabricSparkError:
+        return FabricSparkError(
+            "The isolated bridge sent an invalid control response. Create a new session."
+        )
+
+    def detach(self, keep_alive_for: float | None) -> None:
+        """Ask the helper to keep its session; it never runs the destructive close."""
+        validate_keep_alive_for(keep_alive_for)
+        with self._control_lock:
+            if not self._tracked or self._detached:
+                raise FabricReattachError("not_tracked" if not self._tracked else "closed")
+            response = self._control({"op": "detach", "keep_alive_for": keep_alive_for})
+            if response == {"status": "detached"}:
+                self._detached = True
+                return
+            try:
+                if response.get("status") != "error":
+                    raise _ProtocolError()
+                error = _error(response, _CONTROL_ERRORS)
+            except _ProtocolError:
+                raise self._invalid() from None
+            if isinstance(error, FabricReattachError) and error.reason == "keeper_failed":
+                self._detached = True
+            raise error
+
+    def acknowledge(self) -> ReattachInfo:
+        with self._control_lock:
+            if not self._tracked or self._detached:
+                raise FabricReattachError("not_tracked" if not self._tracked else "closed")
+            response = self._control({"op": "acknowledge"})
+            try:
+                if response.get("status") == "error":
+                    error = _error(response, _CONTROL_ERRORS)
+                else:
+                    _keys(response, {"status", "reattach"})
+                    if response["status"] != "acknowledged":
+                        raise _ProtocolError()
+                    self.reattach_info = ReattachInfo.from_message(response["reattach"])
+                    return self.reattach_info
+            except ValueError:
+                raise self._invalid() from None
+            raise error
+
     def check_alive(self) -> None:
         if self._closed or self._process.poll() is not None:
             raise FabricSparkError(
                 "The isolated bridge is not running. Create a new session; do not retry "
                 "an action whose remote outcome is unknown."
             )
+
+    def abandon(self) -> None:
+        """Close with EOF only: the helper keeps its tracked session without remote cleanup."""
+        self._detached = True
+        self.close()
 
     def close(self) -> None:
         with self._close_lock:
@@ -332,6 +507,9 @@ class ProcessBridge:
             deadline = time.monotonic() + _CLOSE_TIMEOUT
             try:
                 assert self._process.stdin is not None
+                if self._tracked and not self._detached:
+                    # Explicit close is destructive; EOF alone means the owner went away.
+                    _write_message(self._process.stdin, {"op": "close"}, _MAX_CONTROL_BYTES)
                 self._process.stdin.close()
                 response = self._receive(deadline - time.monotonic())
                 if response != {"status": "closed"}:

@@ -19,6 +19,26 @@ The December 11 repeat exercised compatible state, ML and Python workloads on
 both backends. These are scoped live results, not universal runtime or provider
 certification; see [current validation](development.md#current-validation).
 
+## Numeric expression precision
+
+Python `Decimal` literals retain their fractional digits and widen the client's
+declared decimal precision/scale when needed, up to Spark's 38-digit limit.
+Values requiring more precision fail before submission rather than round
+silently. The same compiler handles filters, arithmetic and write predicates,
+including Delta merge assignments and conditional overwrites.
+
+Single integer `fillna` values that cannot round-trip through a double use a
+precision-preserving map on the remote driver. Numeric target types are resolved
+there, not by an extra client-side Fabric action. Global fills quote column names;
+explicit subsets retain Spark's resolution rules. Nonnumeric columns remain
+unchanged. Floating-point target columns still have their declared type's normal
+precision limits.
+
+`F.bitwise_not` and `F.positive` use the corresponding numeric Spark functions,
+separately from logical NOT. An explicit `approx_count_distinct` relative standard
+deviation must be a finite double literal and is passed without an added cast.
+These changes do not relax function allowlists or retry failed remote operations.
+
 ## Owned cache and checkpoint state
 
 `cache()`, `persist(StorageLevel...)`, `unpersist(blocking=...)` and `storageLevel`

@@ -12,7 +12,7 @@ groupBy/rollup/cube, explicit-value pivots, integer-bounded windows and native b
 CSV/JSON/Parquet/text reads of remote paths (including Fabric Files/... paths).
 Parameterless broadcast hints and multi-output explode/posexplode aliases are supported.
 Readers require an explicit built-in format; they never upload client files. Tail, schema
-dependent rewrites, non-default cast modes and grouping sets are rejected. Streaming
+dependent client-side rewrites, non-default cast modes and grouping sets are rejected. Streaming
 reads and watermarks compile only with explicit allow_streaming_reads, which only the
 opt-in writeStream start and schema analysis paths set. Shape-changing relations
 deliberately stop ancestor column bindings: use columns from their immediate output
@@ -1090,6 +1090,26 @@ class _Compiler:
             if not values or any(item is None for item in values):
                 raise UnsupportedOperationError("Unsupported fill_na values.")
             if len(values) == 1:
+                number = values[0]
+                if type(number) is int and int(float(number)) != number:
+                    # Classic PySpark converts scalar integers to double. Resolve numeric
+                    # targets remotely and use its map overload to retain every digit.
+                    numeric = (
+                        "_type in ('tinyint', 'smallint', 'int', 'bigint', 'float', 'double') "
+                        "or _type.startswith('decimal(')"
+                    )
+                    if cols:
+                        targets = (
+                            f"for _name in {cols!r} "
+                            f"for _, _type in {source}.select(_name).dtypes"
+                        )
+                        key = "_name"
+                    else:
+                        targets = f"for _name, _type in {source}.dtypes"
+                        key = "'`' + _name.replace('`', '``') + '`'"
+                    return (
+                        f"{source}.na.fill({{{key}: {number!r} {targets} if {numeric}}})"
+                    )
                 return f"{source}.na.fill({values[0]!r}, subset={subset})"
             if len(cols) != len(values):
                 raise UnsupportedOperationError("Unsupported fill_na column/value counts.")
@@ -1321,8 +1341,11 @@ class _Compiler:
             return f"({left} {_BINARY[name]} {right})"
         if name in {"isnull", "isnotnull", "not", "negative", "positive", "~"} and len(args) == 1:
             child = self.expression(args[0], depth + 1, scope)
-            if name in {"not", "negative", "positive", "~"}:
-                operator = {"not": "~", "~": "~", "negative": "-", "positive": "+"}[name]
+            if name in {"positive", "~"}:
+                method = "positive" if name == "positive" else "bitwise_not"
+                return f"_f.{method}({child})"
+            if name in {"not", "negative"}:
+                operator = {"not": "~", "negative": "-"}[name]
                 return f"({operator}{child})"
             method = "isNull" if name == "isnull" else "isNotNull"
             return f"({child}).{method}()"
@@ -1355,6 +1378,18 @@ class _Compiler:
             raise UnsupportedOperationError(
                 f"Unsupported DataFrame function or argument count: {name}."
             )
+        if name == "approx_count_distinct" and len(args) == 2:
+            rsd = args[1]
+            if (
+                rsd.WhichOneof("expr_type") != "literal"
+                or rsd.literal.WhichOneof("literal_type") != "double"
+            ):
+                raise UnsupportedOperationError(
+                    "approx_count_distinct rsd must be a finite double literal."
+                )
+            self.expression(rsd, depth + 1, scope)
+            child = self.expression(args[0], depth + 1, scope)
+            return f"_f.approx_count_distinct({child}, {rsd.literal.double!r})"
         values = [self.expression(item, depth + 1, scope) for item in args]
         if name in _AGGREGATES:
             return f"_f.{name}({', '.join(values)})"

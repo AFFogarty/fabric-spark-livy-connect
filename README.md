@@ -51,7 +51,7 @@ Open [dist](dist/) and use **Download raw file** for each file:
 | File | Download |
 | --- | --- |
 | Fabric Livy SDK | [SDK wheel](dist/microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl) |
-| Connector | [Connector wheel](dist/fabric_spark_livy_connect-1.0.1.dev6-py3-none-any.whl) |
+| Connector | [Connector wheel](dist/fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl) |
 | Checksums | [SHA256SUMS](dist/SHA256SUMS) |
 
 Keep the files together and use the same approved handoff for both wheels.
@@ -59,7 +59,7 @@ Compare the following hashes with the trusted checksum file before installing:
 
 ```powershell
 Get-FileHash .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl -Algorithm SHA256
-Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev6-py3-none-any.whl -Algorithm SHA256
+Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl -Algorithm SHA256
 ```
 
 ### 2. Create an environment and install SDK first
@@ -67,7 +67,7 @@ Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev6-py3-none-any.whl -Algorithm 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev6-py3-none-any.whl
+.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl
 .\.venv\Scripts\python.exe -m pip check
 ```
 

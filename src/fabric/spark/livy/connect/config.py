@@ -1,8 +1,12 @@
 """Validated configuration for one application-owned Fabric session."""
 
+import re
 from dataclasses import dataclass
 from math import isfinite
 from uuid import UUID
+
+REATTACH_MODES = ("off", "auto", "require", "new")
+_REATTACH_SLOT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 
 
 @dataclass(frozen=True)
@@ -32,10 +36,40 @@ class FabricConfig:
     livy_client: str = "sdk"
     sql_passthrough: bool = False
     allow_streaming: bool = False
+    reattach: str = "off"
+    reattach_slot: str = "default"
+    keepalive_interval: float | None = None
+    detach_on_interrupt: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.livy_client, str) or self.livy_client not in {"custom", "sdk"}:
             raise ValueError("livy_client must be 'custom' or 'sdk'.")
+        if not isinstance(self.reattach, str) or self.reattach not in REATTACH_MODES:
+            raise ValueError("reattach must be 'off', 'auto', 'require' or 'new'.")
+        if not isinstance(self.reattach_slot, str) or not _REATTACH_SLOT.fullmatch(
+            self.reattach_slot,
+        ):
+            raise ValueError(
+                "reattach_slot must be 1-64 ASCII letters, digits, '_', '.' or '-', "
+                "starting with a letter or digit."
+            )
+        if self.reattach == "off" and self.reattach_slot != "default":
+            raise ValueError("reattach_slot requires reattach other than 'off'.")
+        if type(self.detach_on_interrupt) is not bool:
+            raise ValueError("detach_on_interrupt must be boolean.")
+        if self.detach_on_interrupt and self.reattach == "off":
+            raise ValueError("detach_on_interrupt=True requires reattach other than 'off'.")
+        if self.keepalive_interval is not None:
+            value = self.keepalive_interval
+            try:
+                valid = (
+                    not isinstance(value, bool) and isinstance(value, (int, float))
+                    and isfinite(value) and 60 <= value <= 1800
+                )
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise ValueError("keepalive_interval must be None or 60-1800 seconds.")
         if type(self.allow_python_udfs) is not bool:
             raise ValueError("allow_python_udfs must be boolean.")
         if type(self.sql_passthrough) is not bool:
@@ -77,6 +111,16 @@ class FabricConfig:
             raise ValueError(
                 "allow_streaming=True requires a dedicated session; it cannot be combined "
                 "with high_concurrency=True."
+            )
+        if self.reattach != "off" and self.livy_session_reuse:
+            raise ValueError(
+                "reattach cannot be combined with livy_session_reuse=True; the two "
+                "session lifecycles conflict."
+            )
+        if self.keepalive_interval is not None and self.high_concurrency:
+            raise ValueError(
+                "keepalive_interval cannot be combined with high_concurrency=True: activity "
+                "in one REPL would also extend the shared HC compute."
             )
         if self.session_tag is not None:
             if not isinstance(self.session_tag, str) or not self.session_tag.strip():

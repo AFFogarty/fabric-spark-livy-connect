@@ -127,6 +127,10 @@ class AdapterLog:
     def session_reuse(self, action: str, session_id: str) -> None:
         self._write(f"livy_session_{action}", {"livy_session_id": session_id})
 
+    def keepalive(self, action: str, session_id: str | None, reason: str | None = None) -> None:
+        # Never code or results; only the event, the session and a fixed reason.
+        self._write(f"keepalive_{action}", {"livy_session_id": session_id, "reason": reason})
+
     def hc_session(
         self, action: str, hc_id: str, *, livy_session_id: str | None = None,
         repl_id: str | None = None, elapsed_seconds: float | None = None,

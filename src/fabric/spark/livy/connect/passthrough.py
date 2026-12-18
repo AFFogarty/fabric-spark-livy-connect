@@ -153,4 +153,6 @@ def compile_passthrough_sql(query: str) -> CatalogPlan:
         raise UnsupportedOperationError(
             f"SQL pass-through does not run {denied}; these stay rejected locally."
         )
-    return CatalogPlan((), f"spark.sql({query!r})", apply_default_schema=True, write=True)
+    return CatalogPlan(
+        (), f"spark.sql({query!r})", apply_default_schema=True, write=True, journal="passthrough",
+    )
