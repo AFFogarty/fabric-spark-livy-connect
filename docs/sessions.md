@@ -197,7 +197,7 @@ elsewhere it uses `$XDG_CACHE_HOME/fabric-spark-livy-connect/sessions` or
 not credentials or results. Do not remove lease files while clients are running.
 
 Remote Spark state persists and may consume capacity. Fabric controls expiry;
-the adapter does not send keepalive heartbeats. Stop retained sessions in Fabric
+warm reuse alone never enables keepalive heartbeats. Stop retained sessions in Fabric
 monitoring when finished. Turning reuse off affects new clients, not sessions
 retained earlier. With logging enabled, compare `livy_session_reused`,
 `livy_session_retained`, and `livy_session_expired` events and their remote IDs.
@@ -285,6 +285,8 @@ fenced, and keepalive details.
   session**, exactly as today. With it, `KeyboardInterrupt` and `SystemExit`
   call `detach()` instead.
 - Interpreter exit without `stop()` leaves the record attachable.
+- If construction fails while attaching an existing session, that session or HC
+  allocation is not adopted or deleted. Fix the local failure and retry the same slot.
 
 ### Outcomes, the fence and acknowledgement
 
@@ -351,6 +353,12 @@ as they run. They are opt-in and bounded.
 - A reattaching client (`auto`, `require` or `new`) asks the keeper to stop,
   then waits within `session_timeout`. `reattach_info.keeper_deadline` reports
   the keeper it followed.
+- Keeper requests share the remaining keeper lifetime, rather than starting a
+  fresh execution timeout near its deadline. A credential refresh that changes
+  identity stops the keeper before any request uses that identity.
+- If startup is not confirmed within 90 seconds, the launcher attempts to stop
+  and reap the keeper with bounded waits before reporting `keeper_failed`. The session
+  remains detached; Fabric's normal inactivity timeout applies.
 - If the keeper is killed, Fabric's normal inactivity timeout applies again.
 - Whether a running stream by itself counts as activity for Fabric's inactivity
   timeout has not been verified.
@@ -404,6 +412,9 @@ allocation without the old state, and `require` raises.
   result is stored.** Reads are strict; a modified record is refused and kept.
 - The directory is created user-only. On POSIX a directory with a foreign owner
   or group/other access is refused; links and reparse points are refused.
+- Record replacements use fresh, exclusively created staging files with
+  user-only permissions, so interrupted or concurrent writes never reuse a
+  previous staging file.
 - The lease is exclusive between processes on one host. It does **not** fence
   other hosts, or other clients that use the Livy API directly.
 

@@ -420,6 +420,15 @@ def test_dataframe_decimal_literal_success_preserves_text_precision() -> None:
     assert literal.casts == ["decimal(9,4)"]
 
 
+def test_dataframe_decimal_literal_widens_a_declared_type_too_narrow_for_its_value() -> None:
+    expr = expressions.Expression()
+    expr.literal.decimal.value = "12345.5"
+    expr.literal.decimal.precision = 5
+    expr.literal.decimal.scale = 2
+    program = compile_dataframe(relation_with_expression(expr))
+    assert program.statements[-1] == "_df1 = _df0.filter(_f.lit('12345.5').cast('decimal(7,2)'))"
+
+
 def test_dataframe_rejects_unsupported_literal_kind() -> None:
     expr = expressions.Expression()
     expr.literal.calendar_interval.SetInParent()

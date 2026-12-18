@@ -67,6 +67,60 @@ def test_live_basic_workflows_and_results(live_spark: FabricSparkSession) -> Non
     assert numbers.limit(2).offset(1).first().id == 2
 
 
+def test_live_decimal_literal_precision(live_spark: FabricSparkSession) -> None:
+    spark = live_spark
+    values = [Decimal("1.23"), Decimal("-0.001"), Decimal("12345678901"), Decimal("1E-38")]
+    row = spark.range(1).select(*[
+        F.lit(value).alias(f"v{index}") for index, value in enumerate(values)
+    ]).first()
+    assert tuple(row) == tuple(values)
+    prices = spark.sql(
+        "SELECT * FROM VALUES (CAST(19.99 AS DECIMAL(10,2))), "
+        "(CAST(20.00 AS DECIMAL(10,2))) AS t(price)"
+    )
+    assert prices.filter(F.col("price") == Decimal("19.99")).first().price == Decimal("19.99")
+    assert [r.amount for r in prices.select(
+        (F.col("price") * Decimal("0.05")).alias("amount"),
+    ).orderBy("amount").collect()] == [Decimal("0.9995"), Decimal("1.0000")]
+
+
+def test_live_large_integer_fills(live_spark: FabricSparkSession) -> None:
+    spark, value = live_spark, 2**53 + 1
+    frame = spark.sql(
+        "SELECT CAST(NULL AS BIGINT) AS id, CAST(NULL AS STRING) AS label, "
+        "CAST(NULL AS DECIMAL(20,0)) AS amount, CAST(NULL AS BOOLEAN) AS flag"
+    )
+    for filled in (
+        frame.fillna({"id": value}),
+        frame.fillna(value, subset=["id", "label"]),
+        frame.fillna(value),
+    ):
+        row = filled.first()
+        assert row.id == value and row.label is None and row.flag is None
+    assert frame.fillna(value).first().amount == Decimal(value)
+    quoted = spark.sql(
+        "SELECT CAST(NULL AS BIGINT) AS `a.b`, CAST(NULL AS BIGINT) AS `a``b`"
+    )
+    assert tuple(quoted.fillna(value).first()) == (value, value)
+    assert frame.fillna(-(2**63) + 1, subset=["id"]).first().id == -(2**63) + 1
+
+
+def test_live_numeric_unary_functions(live_spark: FabricSparkSession) -> None:
+    rows = live_spark.range(3).select(
+        F.bitwise_not("id").alias("bits"),
+        F.positive("id").alias("positive"),
+        (~(F.col("id") > 0)).alias("logical"),
+    ).orderBy("positive").collect()
+    assert [tuple(row) for row in rows] == [(-1, 0, True), (-2, 1, False), (-3, 2, False)]
+
+
+def test_live_approx_count_distinct_with_rsd(live_spark: FabricSparkSession) -> None:
+    frame = live_spark.range(100)
+    assert frame.agg(F.approx_count_distinct("id", 0.1).alias("n")).first().n == 101
+    assert frame.agg(F.approx_count_distinct("id").alias("n")).first().n == 103
+    assert frame.count() == 100
+
+
 def test_live_relational_analytics(live_spark: FabricSparkSession) -> None:
     spark = live_spark
     numbers = spark.range(1, 11).withColumn("squared", F.col("id") * F.col("id"))

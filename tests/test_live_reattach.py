@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack
@@ -29,6 +30,7 @@ from fabric.spark.livy.connect.auth import create_credential
 from fabric.spark.livy.connect.config import FabricConfig
 from fabric.spark.livy.connect.errors import FabricLivyRequestError, FabricReattachError
 from fabric.spark.livy.connect.livy import LivyClient
+from fabric.spark.livy.connect.streaming import CompiledStreamStart
 from fabric.spark.livy.connect.writes import CompiledWrite
 
 pytestmark = pytest.mark.skipif(
@@ -43,27 +45,73 @@ slow = pytest.mark.skipif(
     reason="Set FABRIC_CONNECT_LIVE_REATTACH_SLOW_TESTS=1 for the 25-minute keepalive cases.",
 )
 IDLE_MINUTES = 25
+WRITE_ROWS_DEFAULT = 10_000
+KEEPER_EXPIRY_SECONDS = 75
+
+
+def write_rows() -> int:
+    value = os.getenv("FABRIC_CONNECT_LIVE_REATTACH_WRITE_ROWS", str(WRITE_ROWS_DEFAULT))
+    if (
+        len(value) > 7 or not value.isascii() or not value.isdecimal()
+        or not 1_000 <= int(value) <= 1_000_000
+    ):
+        raise ValueError("FABRIC_CONNECT_LIVE_REATTACH_WRITE_ROWS must be 1000-1000000.")
+    return int(value)
+
+
+def active_stream_plan(source: str, sink: str, checkpoint: str) -> CompiledStreamStart:
+    """Test-only driver callback: hold six rows, not a large or unbounded workload."""
+    return CompiledStreamStart((
+        "import threading",
+        "globals()['_fabric_live_gate'] = threading.Event()",
+        "globals()['_fabric_live_entered'] = threading.Event()",
+        "def _held_batch(frame, batch_id):\n"
+        "    globals()['_fabric_live_entered'].set()\n"
+        "    if not globals()['_fabric_live_gate'].wait(300):\n"
+        "        raise RuntimeError('Live reattach stream gate expired')\n"
+        f"    frame.write.format('delta').mode('append').saveAsTable({sink!r})",
+        f"_writer = spark.readStream.table({source!r}).writeStream"
+        f".option('checkpointLocation', {checkpoint!r})"
+        ".trigger(availableNow=True).foreachBatch(_held_batch)",
+    ), "_writer.start()")
+
+
 CHILD = """
 import json, os, sys, time
+from dataclasses import replace
 from fabric.spark.livy.connect import FabricSparkSession
+from fabric.spark.livy.connect.livy import LivyClient
 
 spec = json.loads(sys.argv[1])
 armed = [False]
-if spec.get("lost_ack"):
-    from fabric.spark.livy.connect.livy import LivyClient
+execute_write = LivyClient.execute_write
 
-    persist = LivyClient._persist_quietly
+def bounded_write_delay(self, plan):
+    if armed[0]:
+        plan = replace(plan, statements=(
+            "globals()['_fabric_live_write_calls'] = "
+            "globals().get('_fabric_live_write_calls', 0) + 1",
+            "import time as _live_time", "_live_time.sleep(15)", *plan.statements,
+        ))
+    return execute_write(self, plan)
 
-    def crash_after_acknowledged_post(self, **changes):
-        operation = changes.get("in_flight")
-        if (
-            armed[0] and operation is not None and operation.kind == "write"
-            and operation.statement_id is not None
-        ):
+LivyClient.execute_write = bounded_write_delay
+persist = LivyClient._persist_quietly
+
+def crash_after_acknowledged_post(self, **changes):
+    operation = changes.get("in_flight")
+    if (
+        armed[0] and operation is not None and operation.kind == "write"
+        and operation.statement_id is not None
+    ):
+        if spec.get("lost_ack"):
             os._exit(9)  # The statement was accepted; nothing records its ID or outcome.
         persist(self, **changes)
+        print("ACCEPTED", flush=True)
+        return
+    persist(self, **changes)
 
-    LivyClient._persist_quietly = crash_after_acknowledged_post
+LivyClient._persist_quietly = crash_after_acknowledged_post
 spark = FabricSparkSession(
     workspace_id=os.environ["FABRIC_WORKSPACE_ID"],
     lakehouse_id=os.environ["FABRIC_LAKEHOUSE_ID"],
@@ -87,6 +135,21 @@ if spec["scenario"] == "idle":
         .trigger(availableNow=True).toTable(spec["sink"])
     )
     print("STREAM", query.id, flush=True)
+elif spec["scenario"] == "active_stream":
+    from fabric.spark.livy.connect.streaming import CompiledStreamStart
+    from fabric.spark.livy.connect.writes import CompiledWrite
+
+    spark.range(6).write.format("delta").saveAsTable(spec["source"])
+    backend = spark._fabric_control._backend
+    query = backend.start_stream(CompiledStreamStart(
+        tuple(spec["stream_statements"]), spec["stream_start"],
+    ))
+    backend.execute_write(CompiledWrite((
+        "if not globals()['_fabric_live_entered'].wait(120):",
+        "    raise RuntimeError('Live reattach stream did not enter its bounded gate')",
+    )))
+    print("STREAM", query[0], flush=True)
+    print("ACTIVE", flush=True)
 elif spec["scenario"] == "write":
     print("WRITING", flush=True)
     armed[0] = True
@@ -107,6 +170,7 @@ class Target:
     environment: str | None
     backend: str
     cache: Path
+    rows: int = WRITE_ROWS_DEFAULT
     sessions: set[str] = field(default_factory=set)
     allocations: set[str] = field(default_factory=set)
     tables: list[str] = field(default_factory=list)
@@ -172,26 +236,41 @@ class Target:
             )
         assert self.gone(session_id), "Session deletion was not confirmed."
 
-    def allocation_state(self, allocation_id: str) -> str | None:
+    def allocation_state(self, allocation_id: str, deadline: float | None = None) -> str | None:
         stack, client = self.raw()
         with stack:
             try:
                 state = client._request(
-                    "GET", f"/highConcurrencySessions/{allocation_id}", time.monotonic() + 120,
+                    "GET", f"/highConcurrencySessions/{allocation_id}",
+                    time.monotonic() + 120 if deadline is None else deadline,
                 ).get("state")
             except FabricLivyRequestError as error:
                 if error.status_code == 404:
                     return None
                 raise
-        return state.casefold() if isinstance(state, str) else None
+        assert isinstance(state, str) and state, "HC allocation returned no usable state."
+        return state.casefold()
 
     def release(self, allocation_id: str) -> None:
-        stack, client = self.raw()
-        with stack:
-            client._request(
-                "DELETE", f"/highConcurrencySessions/{allocation_id}", time.monotonic() + 120,
-                cleanup=True,
-            )
+        state = self.allocation_state(allocation_id)
+        if state not in {None, "deleted", "killed", "deleting"}:
+            stack, client = self.raw()
+            with stack:
+                client._request(
+                    "DELETE", f"/highConcurrencySessions/{allocation_id}",
+                    time.monotonic() + 120, cleanup=True,
+                )
+        assert self.allocation_gone(allocation_id), (
+            f"HC allocation {allocation_id} deletion was not confirmed."
+        )
+
+    def allocation_gone(self, allocation_id: str, timeout: float = 300) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.allocation_state(allocation_id, deadline) in {None, "deleted", "killed"}:
+                return True
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
+        return False
 
     def gone(self, session_id: str, timeout: float = 300) -> bool:
         """Fabric completes an accepted DELETE asynchronously."""
@@ -234,7 +313,13 @@ def read_until(child: subprocess.Popen[str], marker: str, timeout: float = 1200)
     stream: IO[str] | None = child.stdout
     assert stream is not None
     while time.monotonic() < deadline:
-        line = stream.readline()
+        result: list[str] = []
+        reader = threading.Thread(target=lambda: result.append(stream.readline()), daemon=True)
+        reader.start()
+        reader.join(max(0, deadline - time.monotonic()))
+        if reader.is_alive():
+            pytest.fail(f"Timed out waiting for {marker}: {seen}")
+        line = result[0]
         if not line:
             pytest.fail(f"Child exited before {marker}: {seen}")
         key, _, value = line.strip().partition(" ")
@@ -272,13 +357,32 @@ def target(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Target]:
     session_reattach.reattach_directory = lambda: directory  # type: ignore[assignment]
     resource = Target(
         workspace, lakehouse, setting("FABRIC_ENVIRONMENT_ID"),
-        os.getenv("FABRIC_CONNECT_LIVE_LIVY_CLIENT", "sdk"), cache,
+        os.getenv("FABRIC_CONNECT_LIVE_LIVY_CLIENT", "sdk"), cache, rows=write_rows(),
     )
     try:
         yield resource
     finally:
         session_reattach.reattach_directory = original  # type: ignore[assignment]
         failures: list[str] = []
+        # A child can fail after creation but before printing READY.
+        for path in directory.glob("*.json"):
+            try:
+                record = session_reattach.parse_record(path.read_bytes())
+                identifier = record.livy_session_id
+                if identifier is None and record.kind == "classic":
+                    stack, client = resource.raw()
+                    with stack:
+                        identifier = client._find_by_name(
+                            record.session_name, time.monotonic() + 120,
+                        )
+                if identifier is None:
+                    failures.append(f"{record.session_name}: unresolved creation")
+                elif record.kind == "hc":
+                    resource.allocations.add(identifier)
+                else:
+                    resource.sessions.add(identifier)
+            except Exception as error:  # noqa: BLE001 - continue cleanup of other resources
+                failures.append(f"record {path.stem}: {type(error).__name__}")
         if resource.tables:
             # A fresh untracked session removes only the exact generated names.
             try:
@@ -295,18 +399,17 @@ def target(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Target]:
                         f"    _test_fs.rm({resource.folder!r}, True)",
                     ])
                     client._session_id = None
-                    client.execute_write(CompiledWrite(tuple(statements)))
-                    created = client._session_id
-                    if created is not None:
-                        resource.sessions.add(created)
+                    try:
+                        client.execute_write(CompiledWrite(tuple(statements)))
+                    finally:
+                        created = client._session_id
+                        if created is not None:
+                            resource.sessions.add(created)
             except Exception as error:  # noqa: BLE001 - report every cleanup failure
                 failures.append(f"tables: {type(error).__name__}")
         for allocation_id in sorted(resource.allocations):
             try:
-                if resource.allocation_state(allocation_id) not in {
-                    None, "deleting", "deleted", "failed", "killed", "dead", "error",
-                }:
-                    resource.release(allocation_id)
+                resource.release(allocation_id)
             except Exception as error:  # noqa: BLE001 - report every cleanup failure
                 failures.append(f"{allocation_id}: {type(error).__name__}")
         for session_id in sorted(resource.sessions):
@@ -350,19 +453,44 @@ def test_live_idle_kill_reattaches_with_view_cache_and_stream(target: Target) ->
     assert target.gone(session_id)
 
 
+def test_live_active_finite_stream_survives_process_crash(target: Target) -> None:
+    name, source, sink = slot(), target.table(), target.table()
+    plan = active_stream_plan(source, sink, f"{target.folder}/checkpoint_{uuid4().hex}")
+    child = target.spawn(
+        "active_stream", name, source=source, stream_statements=plan.statements,
+        stream_start=plan.start,
+    )
+    try:
+        seen = read_until(child, "READY")
+        session_id = seen["ATTACHED"]
+        target.sessions.add(session_id)
+        assert "ACTIVE" in seen
+    finally:
+        kill(child)
+    with target.session(reattach="require", reattach_slot=name, allow_streaming=True) as spark:
+        info = spark.reattach_info
+        assert info is not None and info.restored.active_streams == 1
+        query = spark.streams.get(seen["STREAM"])
+        assert query is not None and query.isActive
+        target.run(session_id, "globals()['_fabric_live_gate'].set()")
+        assert query.awaitTermination(180) is True
+        assert spark.table(sink).count() == 6
+    assert target.gone(session_id)
+
+
 @pytest.mark.parametrize("crash", ["kill", "lost_ack"])
 def test_live_kill_during_write_reports_the_outcome_and_fences_uncertainty(
     target: Target, crash: str,
 ) -> None:
     name, table = slot(), target.table()
     child = target.spawn(
-        "write", name, table=table, rows=150_000_000, lost_ack=crash == "lost_ack",
+        "write", name, table=table, rows=target.rows, lost_ack=crash == "lost_ack",
     )
     try:
         seen = read_until(child, "WRITING")
         target.sessions.add(seen["ATTACHED"])
         if crash == "kill":
-            time.sleep(6)
+            read_until(child, "ACCEPTED")
         else:
             assert child.wait(600) == 9
     finally:
@@ -385,8 +513,13 @@ def test_live_kill_during_write_reports_the_outcome_and_fences_uncertainty(
         exists = spark.catalog.tableExists(table)
         assert exists or operation.outcome == "unknown"
         if crash == "lost_ack":
-            # The accepted statement ran exactly once and was never re-executed.
             assert exists and spark.table(table).count() == 1000
+        # A deterministic overwrite's row count alone cannot detect replay.
+        target.run(
+            seen["ATTACHED"],
+            "if globals().get('_fabric_live_write_calls') != 1:\n"
+            "    raise RuntimeError('Live reattach write submission was replayed')",
+        )
         assert spark.range(3).count() == 3
 
 
@@ -481,7 +614,7 @@ def test_live_hc_kill_reattach_and_new_release_only_the_allocation(target: Targe
         info = fresh.reattach_info
         assert info is not None and info.created_new
         assert (info.discarded_reason, info.previous_livy_session_id) == ("abandoned", allocation)
-        assert target.allocation_state(allocation) in {None, "deleting", "deleted", "killed"}
+        assert target.allocation_gone(allocation)
         # Only the allocation was released; Fabric alone manages the shared HC session.
         print(f"Shared HC session state after release: {target.state(shared)}")
         assert fresh.range(2).count() == 2
@@ -545,3 +678,35 @@ def test_live_short_keeper_sends_keepalives_and_is_taken_over(target: Target) ->
         assert info is not None and info.livy_session_id == original
         assert info.keeper_deadline == started.keeper.deadline and info.keeper_exit is None
         assert spark.range(4).count() == 4
+
+
+def test_live_keeper_naturally_expires_without_deleting_the_session(target: Target) -> None:
+    name = slot()
+    first = target.session(reattach="auto", reattach_slot=name, keepalive_interval=60)
+    assert first.reattach_info is not None
+    original = first.reattach_info.livy_session_id
+    assert original is not None
+    first.detach(keep_alive_for=KEEPER_EXPIRY_SECONDS)
+    started = tracked_record(target, original)
+    assert started.keeper is not None
+    deadline = time.monotonic() + KEEPER_EXPIRY_SECONDS + 30
+    observed_keepalive = False
+    try:
+        while time.monotonic() < deadline:
+            later = tracked_record(target, original)
+            if later.keeper == started.keeper and later.updated_at > started.updated_at:
+                observed_keepalive = True
+            if later.keeper is None and not session_reattach.pid_alive(started.keeper.pid):
+                break
+            time.sleep(1)
+        else:
+            pytest.fail("The keeper did not naturally expire within its bounded lifetime.")
+        assert observed_keepalive and later.keeper_exit is None
+        assert target.state(original) == "idle"
+    finally:
+        # Also takes over a keeper if an assertion fails before natural expiry.
+        with target.session(reattach="require", reattach_slot=name) as spark:
+            assert spark.reattach_info is not None
+            assert spark.reattach_info.livy_session_id == original
+            assert spark.range(2).count() == 2
+    assert target.gone(original)

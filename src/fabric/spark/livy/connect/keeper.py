@@ -32,10 +32,12 @@ from .session_reattach import (
     reattach_key,
     timestamp_seconds,
 )
+from .session_reuse import reuse_key
 
 DEFAULT_INTERVAL = 300.0
 _HANDOVER_BYTES = 8192
 _START_TIMEOUT = 90.0
+_STOP_TIMEOUT = 5.0
 _TAKEOVER_POLL = 1.0
 _KEY = re.compile(r"[a-f0-9]{64}\Z")
 _SLOT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -159,12 +161,23 @@ def start_keeper(
         raise FabricReattachError("keeper_failed") from None
     try:
         assert process.stdin is not None
-        process.stdin.write(data)
-        process.stdin.close()
+        with process.stdin:
+            process.stdin.write(data)
     except OSError:
-        process.kill()
+        _stop_keeper(process)
+        if process.stdout is not None:
+            process.stdout.close()
         raise FabricReattachError("keeper_failed") from None
     return process
+
+
+def _stop_keeper(process: subprocess.Popen[bytes]) -> None:
+    try:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=_STOP_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def await_keeper(process: subprocess.Popen[bytes], session_id: str | None) -> None:
@@ -172,19 +185,27 @@ def await_keeper(process: subprocess.Popen[bytes], session_id: str | None) -> No
     result: list[bytes] = []
     stdout = process.stdout
     assert stdout is not None
+    def read_confirmation() -> None:
+        try:
+            result.append(stdout.readline(256))
+        except OSError:
+            pass
+        finally:
+            try:
+                stdout.close()
+            except OSError:
+                pass
+
     reader = threading.Thread(
-        target=lambda: result.append(stdout.readline(256)), daemon=True,
-        name="fabric-keeper-start",
+        target=read_confirmation, daemon=True, name="fabric-keeper-start",
     )
     reader.start()
     reader.join(_START_TIMEOUT)
-    try:
-        stdout.close()
-    except OSError:
-        pass
     if not result or result[0] != b'{"status": "keeping"}\n':
-        if process.poll() is None:
-            process.kill()
+        # Closing a buffered pipe from this thread can block behind readline's lock.
+        # End the writer first; the reader owns closing its pipe.
+        _stop_keeper(process)
+        reader.join(_STOP_TIMEOUT)
         raise FabricReattachError("keeper_failed", session_id=session_id)
 
 
@@ -253,6 +274,7 @@ def keep(handover: dict[str, Any], announce: IO[bytes] | None) -> str:
                 token = credential.get_token(*credential.scopes).token
                 if reattach_key(config, token, credential.scopes) != handover["key"]:
                     return "identity"
+                client._identity_key = reuse_key(config, token, credential.scopes)
                 client.adopt(store, record)
                 client.mark_keeper(Keeper(os.getpid(), handover["deadline"]))
                 reason = "keepalive_failed"

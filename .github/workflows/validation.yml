@@ -239,6 +239,10 @@ jobs:
           tests/test_lifecycle.py tests/test_sql_show.py tests/test_materialized_views.py
           tests/test_sql_passthrough.py
           tests/test_streaming.py
+          tests/test_session_reattach.py tests/test_reattach_livy.py
+          tests/test_reattach_session.py tests/test_reattach_hc.py
+          tests/test_reattach_keepalive.py tests/test_reattach_sdk.py
+          tests/test_reattach_live_harness.py
           tests/test_materialized_lake_views_example.py
           tests/test_materialized_lake_views_validation_example.py
           tests/test_structured_streaming_example.py -q

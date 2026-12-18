@@ -5,6 +5,7 @@ import datetime
 import re
 from collections.abc import Callable, Iterator
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -406,6 +407,119 @@ def test_builtin_function_plans(spark: SparkSession, column: Any) -> None:
 )
 def test_literal_client_types(spark: SparkSession, literal: Any) -> None:
     replay(spark.table("t").select(F.lit(literal)))
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("1.23", "decimal(10,2)"),
+        ("-0.001", "decimal(10,3)"),
+        ("0.00", "decimal(10,2)"),
+        ("100", "decimal(10,0)"),
+        ("1E+3", "decimal(10,0)"),
+        ("0E-5", "decimal(10,5)"),
+        ("12345678901", "decimal(11,0)"),
+        ("123456789.12", "decimal(11,2)"),
+        ("0.3333333333333333333333333333", "decimal(28,28)"),
+        ("9" * 38, "decimal(38,0)"),
+        ("1E-38", "decimal(38,38)"),
+    ],
+)
+def test_decimal_literals_keep_their_digits(
+    spark: SparkSession, value: str, expected: str,
+) -> None:
+    """The pinned client declares every Decimal as decimal(10,0), whatever its digits.
+
+    Expected types were recorded from a Spark Connect 4.1.1 server, which widens them.
+    """
+    number = Decimal(value)
+    program = compile_plan(spark.table("t").filter(F.col("price") > number))
+    assert program.statements[-1] == (
+        f"_df1 = _df0.filter((_f.col('price') > _f.lit({str(number)!r}).cast({expected!r})))"
+    )
+
+
+@pytest.mark.parametrize("value", ["1E-39", "9" * 39, "1E+38"])
+def test_decimal_literals_over_38_digits_are_rejected(spark: SparkSession, value: str) -> None:
+    with pytest.raises(UnsupportedOperationError, match="at most 38 digits"):
+        compile_plan(spark.table("t").select(F.lit(Decimal(value))))
+
+
+@pytest.mark.parametrize("value", [2**53 + 1, -(2**53 + 1), 2**63 - 1, -(2**63) + 1])
+@pytest.mark.parametrize("subset", [None, ["id"], ["id", "other"]])
+def test_large_integer_fill_never_rounds_through_double(
+    spark: SparkSession, value: int, subset: list[str] | None,
+) -> None:
+    program = compile_plan(spark.table("t").fillna(value, subset=subset))
+    source = program.statements[-1]
+    assert str(value) in source
+    assert ".dtypes" in source
+    assert ".na.fill({" in source
+    ast.parse("\n".join(program.statements))
+
+
+def test_single_entry_integer_fill_uses_precision_preserving_map(spark: SparkSession) -> None:
+    source = compile_plan(spark.table("t").fillna({"id": 2**53 + 1})).statements[-1]
+    assert ".na.fill({" in source
+    assert "9007199254740993" in source
+
+
+@pytest.mark.parametrize("subset", [None, ["id", "label"]])
+def test_large_integer_fill_replay_preserves_numeric_types_and_quoted_names(
+    spark: SparkSession, subset: list[str] | None,
+) -> None:
+    value = 2**53 + 1
+    program = compile_plan(spark.table("t").fillna(value, subset=subset))
+    filled: list[dict[str, int]] = []
+
+    class Frame:
+        def __init__(self, dtypes: list[tuple[str, str]]) -> None:
+            self.dtypes = dtypes
+            self.na = SimpleNamespace(fill=self.fill)
+
+        def select(self, name: str) -> "Frame":
+            return self if name == "*" else Frame([
+                (key, dtype) for key, dtype in self.dtypes if key == name
+            ])
+
+        def fill(self, values: dict[str, int]) -> "Frame":
+            filled.append(values)
+            return self
+
+    frame = Frame([
+        ("id", "bigint"), ("a.b", "bigint"), ("a`b", "bigint"),
+        ("amount", "decimal(20,0)"), ("label", "string"), ("flag", "boolean"),
+    ])
+    namespace = {"spark": SimpleNamespace(table=lambda _: frame)}
+    exec("\n".join(program.statements), namespace)
+    expected = {"id": value} if subset else {
+        "`id`": value, "`a.b`": value, "`a``b`": value, "`amount`": value,
+    }
+    assert filled == [expected]
+
+
+@pytest.mark.parametrize("function", [F.bitwise_not, F.positive])
+def test_numeric_unary_functions_use_numeric_spark_functions(
+    spark: SparkSession, function: Callable[..., Any],
+) -> None:
+    source = compile_plan(spark.range(3).select(function("id"))).statements[-1]
+    assert f"_f.{function.__name__}(_f.col('id'))" in source
+
+
+def test_approx_count_distinct_rsd_is_a_bare_double_literal(spark: SparkSession) -> None:
+    source = compile_plan(
+        spark.range(100).agg(F.approx_count_distinct("id", 0.1)),
+    ).statements[-1]
+    assert "_f.approx_count_distinct(_f.col('id'), 0.1)" in source
+
+
+def test_approx_count_distinct_rejects_nonliteral_rsd_before_submission(
+    spark: SparkSession,
+) -> None:
+    with pytest.raises(UnsupportedOperationError, match="double literal"):
+        compile_plan(spark.table("t").select(
+            F.call_function("approx_count_distinct", F.col("id"), F.col("rsd")),
+        ))
 
 
 @pytest.mark.parametrize(

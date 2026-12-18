@@ -421,6 +421,33 @@ def test_linked_record_directory_is_refused(tmp_path: Path) -> None:
         reattach.ensure_private_directory(link)
 
 
+def test_record_write_does_not_reuse_or_remove_an_existing_staging_file(tmp_path: Path) -> None:
+    target = tmp_path / "record.json"
+    stale = target.with_name(target.name + ".tmp")
+    stale.write_bytes(b"earlier interrupted write")
+    stale.chmod(0o644)
+    reattach._atomic_write(target, b"record")
+    assert target.read_bytes() == b"record"
+    assert stale.read_bytes() == b"earlier interrupted write"
+    if sys.platform != "win32":
+        assert target.stat().st_mode & 0o077 == 0
+
+
+def test_record_staging_collision_keeps_both_existing_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / "record.json"
+    target.write_bytes(b"previous record")
+    identifier = reattach.uuid4()
+    staging = target.with_name(f"{target.name}.{identifier.hex}.tmp")
+    staging.write_bytes(b"another writer")
+    monkeypatch.setattr(reattach, "uuid4", lambda: identifier)
+    with pytest.raises(FabricReattachError, match="Cannot access"):
+        reattach._atomic_write(target, b"replacement")
+    assert target.read_bytes() == b"previous record"
+    assert staging.read_bytes() == b"another writer"
+
+
 def test_failed_record_write_keeps_previous_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

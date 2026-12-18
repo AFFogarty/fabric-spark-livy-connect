@@ -195,6 +195,41 @@ def test_local_failure_after_attach_keeps_an_attached_session(
     assert ("DELETE", "/sessions/s2") in fabric.paths()
 
 
+@pytest.mark.parametrize("high_concurrency", [False, True])
+@pytest.mark.parametrize("helper", [False, True])
+def test_final_attach_persistence_failure_does_not_adopt_or_delete_existing_resource(
+    fabric: FakeFabric, cache: Path, monkeypatch: pytest.MonkeyPatch,
+    high_concurrency: bool, helper: bool,
+) -> None:
+    session(high_concurrency=high_concurrency).detach()
+    saved = record(cache)
+    persist = livy.LivyClient._persist
+    failed = False
+
+    def fail_ready(self: livy.LivyClient, **changes: Any) -> None:
+        nonlocal failed
+        if changes.get("phase") == "ready" and not failed:
+            failed = True
+            raise FabricReattachError("storage")
+        persist(self, **changes)
+
+    monkeypatch.setattr(livy.LivyClient, "_persist", fail_ready)
+    if helper:
+        code, messages = serve(request(tracked(
+            reattach="require", high_concurrency=high_concurrency,
+        )))
+        assert code == 1 and messages[-1]["reason"] == "storage"
+    else:
+        with pytest.raises(FabricReattachError, match="Cannot access"):
+            session(reattach="require", high_concurrency=high_concurrency)
+    assert failed
+    assert not any(method == "DELETE" for method, _ in fabric.paths())
+    assert record(cache).phase == "ready"
+    assert record(cache).livy_session_id == saved.livy_session_id
+    with session(reattach="require", high_concurrency=high_concurrency) as attached:
+        assert attached.reattach_info is not None and attached.reattach_info.attached
+
+
 def test_helper_local_failure_after_attach_keeps_an_attached_session(
     fabric: FakeFabric, cache: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -21,6 +21,49 @@ $env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
 
 ### Current validation
 
+The `1.0.1.dev7` handoff integrates Decimal precision preservation, large-integer
+fills, numeric unary and approximate-count fixes, and opt-in session reattachment.
+Resource recovery does not replay uncertain operations. The approved SDK remains
+`0.1.0.dev2`.
+
+**Recorded December 18, 2026, for the dev7 wheel pair:**
+
+| Validation surface | Verified result |
+| --- | --- |
+| Fresh installed SDK + connector, Windows/Python 3.13.17 | **4,922 passed, one expected POSIX-only skip**; all seven live modules excluded; 11 upstream pandas warnings |
+| Fresh SDK-free compatibility environment | **2,397 passed, 54 expected SDK/platform skips** |
+| Static checks | Ruff passed; mypy checked 37 source files |
+| Canonical handoff | Two independent sdist-derived wheels matched; strict Twine, approved SDK identity, exact handoff, isolated installed imports and dependency checks passed |
+| Authorized SDK live, exact installed wheel | **72 passed, one expected runtime-profile skip** across all seven live modules |
+| Authorized SDK-free custom live, exact installed wheel | **72 unique cases passed, one expected runtime-profile skip**, combined from the initial run and a five-case recovery rerun |
+
+The connector wheel SHA-256 is
+`51552eed3907ce47f8f550a112da5938ea8e2cb307b57fec71625708c935249b`.
+Both backends verified numeric reads and disposable writes, HC, FMLV, streaming,
+active-stream crash recovery, uncertain-write fencing, helper survival, HC
+reattachment, two 25-minute keepalive observations, takeover and natural keeper
+expiry. Successful fixtures verified owned-resource cleanup; shared HC Spark
+sessions were not deleted.
+
+The initial concurrent SDK attempt encountered Fabric capacity admission
+`TooManyRequestsForCapacity` (HTTP 430); the complete SDK run then passed
+sequentially. The initial custom run exposed a cleanup-observer mismatch:
+released HC allocations report `Killed`. The observer was corrected without
+changing runtime or wheel bytes; the affected HC case and all remaining keeper
+cases passed in the five-case rerun. These are aggregate successful custom
+cases, not a claim that the initial run had no harness failures.
+Hosted PR/main checks independently gate publication; local live success does
+not replace the cross-platform installed-wheel matrix.
+
+The preceding `1.0.1.dev6` Decimal-only refresh passed **4,589 SDK offline tests**
+and **2,105 SDK-free tests with 47 expected skips**. Ruff and mypy passed
+(35 source files), canonical builds matched and strict handoff checks passed.
+Two explicitly authorized SDK live cases verified exact Decimal literals,
+filtering and arithmetic, plus disposable Delta merge and conditional overwrite
+with owned-resource cleanup. Its connector SHA-256 is
+`e2c511052501a7229c6c59881dbcabdc880b4d6149511dc133ec2c145534711a`.
+Those targeted live results are not full dev7 live qualification.
+
 The `1.0.1.dev5` handoff refreshes README metadata, feature documentation,
 presentations and generated-data streaming examples. Package runtime bytes are
 unchanged from dev4 except for `__version__`; its qualification is recorded
@@ -189,6 +232,30 @@ and only their UUID-named tables and folder. Their two keepalive cases each idle
 for about 25 minutes and additionally require
 `FABRIC_CONNECT_LIVE_REATTACH_SLOW_TESTS=1`. Use a
 dedicated test target with appropriate permissions, not a production workload.
+
+The reattach harness also includes a six-row **active** finite-stream crash case:
+a test-only driver callback holds the batch behind a gate for at most 300 seconds,
+the parent kills the client and verifies the restored query is still active, then
+releases the gate and checks all six rows. This exercises the Livy lifecycle and
+ownership registry directly, not serialized public `foreachBatch` compatibility.
+A separate public streaming case still covers view/cache/stream restoration.
+The natural keeper-expiry case uses a 60-second heartbeat and a 75-second lifetime,
+allowing another 30 seconds to observe process exit; it verifies a heartbeat,
+natural exit, surviving session and final session deletion. Neither requires the
+slow-test opt-in. The short takeover case still waits 150 seconds.
+
+Write-crash cases default to **10,000 generated rows**, with an intentional
+15-second remote delay before the write instead of a 150-million-row workload.
+The kill case waits for the accepted statement's journal before terminating its
+client. `FABRIC_CONNECT_LIVE_REATTACH_WRITE_ROWS` accepts only ASCII integers from
+1,000 through 1,000,000. These defaults and bounds have offline harness coverage;
+they are not a claim of new live validation. Run each backend separately with
+`FABRIC_CONNECT_LIVE_LIVY_CLIENT=sdk` or `custom`. Useful `-k` selectors include
+`active_finite_stream`, `kill_during_write`, `hc_kill`, and `naturally_expires`.
+HC cleanup now waits up to 300 seconds for allocation `Killed`, `Deleted`, or HTTP 404.
+Fabric can retain a successfully released allocation as `Killed` rather than remove
+its API record. `Deleting`, `Dead`, and `Failed` alone are not proof of release. Teardown never
+deletes a shared HC session, and reports unconfirmed cleanup as a failure.
 
 The fixtures default to SDK mode, matching the public constructor. To select a
 backend explicitly, set `FABRIC_CONNECT_LIVE_LIVY_CLIENT` to `sdk` or `custom`;

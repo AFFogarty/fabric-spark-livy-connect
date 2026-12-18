@@ -312,6 +312,29 @@ def test_live_v2_and_merge_builder(target: WriteTarget) -> None:
     assert [tuple(r) for r in spark.table(name).collect()] == [(6, "created-or-replaced")]
 
 
+def test_live_decimal_merge_and_overwrite_predicate(target: WriteTarget) -> None:
+    spark, merged, overwritten = target.spark, target.table(), target.table()
+    spark.createDataFrame(
+        [(1, Decimal("20.00"))], "id BIGINT, price DECIMAL(10,2)",
+    ).writeTo(merged).using("delta").create()
+    source = spark.range(1, 2).alias("source")
+    (
+        source.mergeInto(merged, F.col(f"{merged}.id") == source["id"])
+        .whenMatched().update({"price": F.lit(Decimal("19.99"))}).merge()
+    )
+    assert spark.table(merged).first().price == Decimal("19.99")
+    spark.createDataFrame(
+        [(1, Decimal("0.25")), (2, Decimal("0.75")), (3, Decimal("3.00"))],
+        "id BIGINT, price DECIMAL(10,2)",
+    ).writeTo(overwritten).using("delta").create()
+    spark.createDataFrame(
+        [(2, Decimal("9.99"))], "id BIGINT, price DECIMAL(10,2)",
+    ).writeTo(overwritten).overwrite(F.col("price") >= Decimal("0.50"))
+    assert [tuple(row) for row in spark.table(overwritten).orderBy("id").collect()] == [
+        (1, Decimal("0.25")), (2, Decimal("9.99")),
+    ]
+
+
 def test_live_file_writers(target: WriteTarget) -> None:
     spark = target.spark
     source = spark.createDataFrame([("a",), ("b",)], ["value"])

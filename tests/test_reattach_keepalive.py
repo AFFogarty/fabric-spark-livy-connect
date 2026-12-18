@@ -315,6 +315,7 @@ class LaunchedKeeper:
         self.stdin = io.BytesIO()
         self.stdout = io.BytesIO(line)
         self.killed = False
+        self.waited = False
         self.handover = b""
         original = self.stdin.close
 
@@ -329,6 +330,10 @@ class LaunchedKeeper:
 
     def kill(self) -> None:
         self.killed = True
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.waited = True
+        return 0
 
 
 def test_keeper_launch_is_detached_and_carries_no_secrets(
@@ -447,6 +452,72 @@ def test_unconfirmed_keeper_start_reports_after_detaching(
     assert client._detached and record(cache).phase == "ready"
 
 
+def test_keeper_timeout_kills_before_closing_a_pipe_with_a_blocked_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    child = LaunchedKeeper(b"")
+    killed = threading.Event()
+    assert child.stdout is not None
+
+    def read(_size: int | None = None) -> bytes:
+        killed.wait(5)
+        return b""
+
+    def close() -> None:
+        assert child.killed, "Closing a buffered pipe can wait for its blocked reader."
+
+    def kill() -> None:
+        child.killed = True
+        killed.set()
+
+    child.stdout.readline = read  # type: ignore[method-assign]
+    child.stdout.close = close  # type: ignore[method-assign]
+    child.kill = kill  # type: ignore[method-assign]
+    monkeypatch.setattr(keeper, "_START_TIMEOUT", 0.01)
+    try:
+        with pytest.raises(FabricReattachError, match="did not confirm startup"):
+            keeper.await_keeper(child, "s1")  # type: ignore[arg-type]
+        assert child.killed
+    finally:
+        killed.set()
+
+
+def test_failed_keeper_handover_closes_pipes_and_reaps_the_child(
+    fabric: FakeFabric, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    child = LaunchedKeeper(b"")
+
+    def broken_pipe(_data: object) -> int:
+        raise BrokenPipeError
+
+    child.stdin.write = broken_pipe  # type: ignore[method-assign]
+    monkeypatch.setattr(keeper.subprocess, "Popen", lambda *a, **k: child)
+    client = make("auto")
+    client._keeper = KeeperCredential("azure-cli")
+    client.attach()
+    with pytest.raises(FabricReattachError, match="did not confirm startup"):
+        client.detach(keep_alive_for=60)
+    assert child.killed and child.waited
+    assert child.stdin.closed and child.stdout.closed
+    assert client._detached and fabric.session().state == "idle"
+
+
+def test_unresponsive_keeper_is_terminated_and_its_real_pipe_is_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(keeper, "_START_TIMEOUT", 0.05)
+    started = time.monotonic()
+    with subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    ) as child:
+        with pytest.raises(FabricReattachError, match="did not confirm startup"):
+            keeper.await_keeper(child, "s1")
+        assert child.poll() is not None
+        assert child.stdout is not None and child.stdout.closed
+    assert time.monotonic() - started < 5
+
+
 @pytest.mark.parametrize("change", [
     {"version": 2}, {"key": "x"}, {"slot": "../x"}, {"deadline": "tomorrow"},
     {"interval": 5}, {"interval": True}, {"directory": "relative"}, {"extra": 1},
@@ -548,6 +619,53 @@ def test_keeper_refuses_a_different_identity_without_writing(
     (path.parent / f"{other}.json").write_bytes(before)
     assert keeper.keep({**handover, "key": other}, None) == "identity"
     assert (path.parent / f"{other}.json").read_bytes() == before
+
+
+def test_keeper_pins_identity_across_credential_refresh(
+    fabric: FakeFabric, cache: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from azure.core.credentials import AccessToken
+    from test_session_reuse import token
+
+    class ChangingCredential(ClosableCredential):
+        calls = 0
+
+        def get_token(self, *scopes: str, **kwargs: Any) -> Any:
+            self.calls += 1
+            return AccessToken(
+                token(**({} if self.calls == 1 else {"oid": WORKSPACE})), 4_000_000_000,
+            )
+
+    handover = detached(cache)
+    handover["deadline"] = keeper.deadline_after(2)
+    monkeypatch.setattr(keeper, "_TAKEOVER_POLL", 0.01)
+    monkeypatch.setattr(keeper, "create_credential", lambda *a, **k: ChangingCredential())
+    calls = len(fabric.calls)
+    assert keeper.keep(handover, None) == "keepalive_failed"
+    assert len(fabric.calls) == calls
+    assert record(cache).keeper_exit == "keepalive_failed"
+
+
+def test_keeper_requests_cannot_outlive_its_remaining_lifetime(
+    fabric: FakeFabric,
+) -> None:
+    client = make("auto")
+    client.attach()
+    latest = time.monotonic() + 0.5
+    deadlines: list[float] = []
+    request = client._request
+
+    def observe(method: str, path: str, deadline: float, *args: Any, **kwargs: Any) -> Any:
+        deadlines.append(deadline)
+        return request(method, path, deadline, *args, **kwargs)
+
+    client._request = observe  # type: ignore[method-assign]
+    fabric.session().state = "dead"
+    try:
+        assert client.keep_alive_until(time.time() + 0.1, 0, lambda: False, 0.01) == "session_gone"
+        assert deadlines and max(deadlines) <= latest
+    finally:
+        client.close()
 
 
 def test_stale_keepers_are_ignored(fabric: FakeFabric, cache: Path) -> None:

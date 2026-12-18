@@ -2094,21 +2094,23 @@ class LivyClient:
             for item in probe.objects if item.exists
             for handle in (str(uuid4()),)
         }
+        self._selected_database = record.selected_database
+        self._restored_health = record.health
+        self._fenced = self._record.previous is not None or record.health != "ok"
+        # Do not adopt a pre-existing resource until all fallible storage work succeeds:
+        # constructor cleanup must not delete it if attach itself fails.
+        self._persist(phase="ready", keeper=None, keeper_exit=None, keepalive=None)
         if record.hc is not None:
             self._hc_allocation = _HcAllocation(
                 session_id, _HcExecution(record.hc.session_id, record.hc.repl_id),
             )
         else:
             self._session_id = session_id
-        self._selected_database = record.selected_database
         self._owned_objects = objects
         self._owned_functions = functions
         self._stream_runs = {(stream.query_id, stream.run_id) for stream in streams}
         self._stream_session = bool(probe.streams)
         self._state_touched = True
-        self._restored_health = record.health
-        self._fenced = self._record.previous is not None or record.health != "ok"
-        self._persist(phase="ready", keeper=None, keeper_exit=None, keepalive=None)
         active = sum(1 for stream in streams if stream.active)
         info = self._info(
             keeper, record, attached=True, created_new=False,
@@ -2196,7 +2198,7 @@ class LivyClient:
 
     # Keepalives (opt-in) ---------------------------------------------------------------
 
-    def _keepalive(self) -> str:
+    def _keepalive(self, *, deadline: float | None = None) -> str:
         """Send one journaled no-op statement; the caller holds the client lock.
 
         Returns "sent", or "busy" when the session is not idle. Never changes health,
@@ -2204,7 +2206,8 @@ class LivyClient:
         """
         assert self._session_id is not None
         path = f"/sessions/{self._session_id}"
-        deadline = time.monotonic() + min(self._config.execution_timeout, 120.0)
+        operation_deadline = time.monotonic() + min(self._config.execution_timeout, 120.0)
+        deadline = operation_deadline if deadline is None else min(deadline, operation_deadline)
         try:
             state = self._request("GET", path, deadline).get("state")
         except FabricLivyRequestError as error:
@@ -2319,11 +2322,13 @@ class LivyClient:
             if time.monotonic() - last >= interval:
                 with self._lock:
                     try:
-                        self._keepalive()
+                        self._keepalive(
+                            deadline=time.monotonic() + max(0.0, deadline - time.time()),
+                        )
                     except _KeepaliveEnded as error:
                         return error.reason
                     except FabricSparkError:
-                        return "keepalive_failed"
+                        return "deadline" if time.time() >= deadline else "keepalive_failed"
                 last = time.monotonic()
             time.sleep(max(0.0, min(poll, deadline - time.time())))
         return "deadline"
