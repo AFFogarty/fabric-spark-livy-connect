@@ -38,6 +38,7 @@ from fabric.spark.livy.connect.dataframe import (
 from fabric.spark.livy.connect.errors import (
     FabricAuthenticationError,
     FabricPythonError,
+    FabricReattachError,
     FabricResultError,
     FabricSparkError,
     FabricStreamingQueryError,
@@ -65,6 +66,7 @@ from fabric.spark.livy.connect.runtime_config import (
     MUTABLE_SQL_CONFIG_KEYS,
     validate_config_updates,
 )
+from fabric.spark.livy.connect.session_reattach import ReattachSnapshot
 from fabric.spark.livy.connect.streaming import (
     AWAIT_SLICE_MS,
     MAX_STREAM_RUNS,
@@ -217,6 +219,37 @@ class _Service(rpc.SparkConnectServiceServicer):
         self.remote = RemoteState(config.max_remote_objects, config.max_remote_plan_bytes)
         self.registered_python_udfs: set[str] = set()
         self.streams: dict[tuple[str, str], str | None] = {}
+
+    def install(self, snapshot: ReattachSnapshot) -> None:
+        """Adopt verified reattach state; restored objects count against the cap."""
+        with self.execution_lock:
+            if snapshot.default_schema is not None:
+                self.default_schema = snapshot.default_schema
+            self.registered_python_udfs = set(snapshot.functions)
+            self.streams = {(query, run): name for query, run, name in snapshot.streams}
+            self.remote.created += snapshot.objects
+
+    def quiesce(self, operation: Callable[[], None]) -> None:
+        """Run a detach once no RPC executes; revert only if the session stays usable."""
+        timeout = self.config.session_timeout + self.config.execution_timeout
+        if not self.execution_lock.acquire(timeout=timeout):
+            raise FabricTimeoutError("Timed out waiting for the running operation to detach.")
+        try:
+            with self.lock:
+                if self.released:
+                    raise FabricReattachError("closed")
+                self.released = True
+            try:
+                operation()
+            except BaseException as error:
+                if not isinstance(error, FabricReattachError) or error.reason != "keeper_failed":
+                    with self.lock:
+                        self.released = False
+                raise
+            with self.lock:
+                self.operations.clear()
+        finally:
+            self.execution_lock.release()
 
     def _check(
         self,
@@ -380,12 +413,14 @@ class _Service(rpc.SparkConnectServiceServicer):
                     # fall back too; otherwise every rejection here is final.
                     try:
                         lifecycle = compile_lifecycle_sql(query)
+                        journal = "write"
                         if lifecycle is None:
                             lifecycle = compile_materialized_view_sql(query)
+                            journal = "mlv"
                         if lifecycle is not None:
                             plan = CatalogPlan(
                                 lifecycle.statements, lifecycle.result,
-                                apply_default_schema=True, write=True,
+                                apply_default_schema=True, write=True, journal=journal,
                             )
                         else:
                             if not is_sql_write_candidate(query):
@@ -1090,7 +1125,7 @@ class LocalBridge:
 
     def __init__(
         self, backend: PreviewBackend, config: FabricConfig, *,
-        adapter_log: AdapterLog | None = None,
+        adapter_log: AdapterLog | None = None, snapshot: ReattachSnapshot | None = None,
     ) -> None:
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="fabric-connect")
         self._server = grpc.server(
@@ -1108,6 +1143,9 @@ class LocalBridge:
         )
         self._token = secrets.token_urlsafe(32)
         self._service = _Service(backend, config, self._token, adapter_log or AdapterLog())
+        if snapshot is not None:
+            # Installed before the server starts, so no RPC observes pre-attach state.
+            self._service.install(snapshot)
         rpc.add_SparkConnectServiceServicer_to_server(self._service, self._server)
         self._port = self._server.add_secure_port("127.0.0.1:0", grpc.local_server_credentials())
         if self._port == 0:
@@ -1119,6 +1157,23 @@ class LocalBridge:
     @property
     def connection(self) -> str:
         return f"sc://localhost:{self._port}/;token={self._token}"
+
+    def detach(self, keep_alive_for: float | None = None) -> None:
+        """Quiesce, keep the remote session via the backend, and stop serving.
+
+        Never runs the destructive ReleaseSession handling. If the backend cannot detach,
+        the bridge keeps serving and the session remains usable.
+        """
+        detach = getattr(self._service.backend, "detach", None)
+        if not callable(detach):
+            raise UnsupportedOperationError("This backend cannot detach.")
+        try:
+            self._service.quiesce(
+                detach if keep_alive_for is None else lambda: detach(keep_alive_for),
+            )
+        finally:
+            if self._service.released:
+                self.close()
 
     def close(self) -> None:
         if self._closed:

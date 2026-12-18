@@ -24,7 +24,10 @@ from .config import FabricConfig
 from .errors import FabricAuthenticationError, FabricSessionReuseError, FabricTimeoutError
 
 
-def reuse_key(config: FabricConfig, token: str, scopes: tuple[str, ...]) -> str:
+def reuse_key(
+    config: FabricConfig, token: str, scopes: tuple[str, ...],
+    *, extra: dict[str, str] | None = None,
+) -> str:
     # Claims partition a local cache, not an authorization decision. Fabric must
     # still validate this bearer token on every authenticated session request.
     try:
@@ -64,6 +67,10 @@ def reuse_key(config: FabricConfig, token: str, scopes: tuple[str, ...]) -> str:
     }
     if config.livy_client != "custom":
         scope["livy_client"] = config.livy_client
+    if extra is not None:
+        if set(extra) & set(scope):
+            raise ValueError("Extra key scope must not replace identity fields.")
+        scope.update(extra)
     return hashlib.sha256(json.dumps(scope, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -102,10 +109,14 @@ class SessionLease:
         self._stream = stream
 
     @classmethod
-    def acquire(cls, key: str, deadline: float, closing: threading.Event) -> "SessionLease":
+    def acquire(
+        cls, key: str, deadline: float, closing: threading.Event,
+        *, directory: Path | None = None,
+    ) -> "SessionLease":
         if re.fullmatch(r"[a-f0-9]{64}", key) is None:
             raise ValueError("Invalid session reuse cache key.")
-        directory = cache_directory()
+        if directory is None:
+            directory = cache_directory()
         try:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             with ExitStack() as resources:

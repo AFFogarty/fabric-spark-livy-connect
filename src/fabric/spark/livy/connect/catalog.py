@@ -1,6 +1,6 @@
 """Bounded catalog operations and namespace setup for the pinned Connect client."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import sqlglot
 from pyspark.sql.connect.proto.relations_pb2 import Relation
@@ -132,6 +132,7 @@ class CatalogPlan(DataFramePreview):
     database: str | None = None
     apply_default_schema: bool = False
     write: bool = False
+    journal: str | None = field(default=None, kw_only=True)
 
 
 def _finish(

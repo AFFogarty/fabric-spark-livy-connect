@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 
 _TRANSIENT_STATUS = {408, 429, 500, 502, 503, 504}
 _MAX_RETRIES = 3
+_LIST_QUERY = re.compile(r"\$top=([1-9][0-9]{0,2})&\$skip=(0|[1-9][0-9]{0,5})")
 
 
 class _Remaining(Protocol):
@@ -154,6 +156,8 @@ class SdkLivyService:
     def _dispatch(
         self, client: LivyClient, method: str, path: str, payload: dict[str, Any],
     ) -> dict[str, Any]:
+        if "?" in path:
+            return self._list_sessions(client, method, path)
         parts = path.strip("/").split("/")
         result: LivyModel
         if parts == ["sessions"] and method == "POST":
@@ -207,4 +211,14 @@ class SdkLivyService:
                     raise FabricLivyError("Unsupported SDK statement operation.")
             else:
                 raise FabricLivyError("Unsupported SDK statement operation.")
+        return dict(result.raw)
+
+    @staticmethod
+    def _list_sessions(client: LivyClient, method: str, path: str) -> dict[str, Any]:
+        """One bounded page of ``GET /sessions``; only exact ``$top``/``$skip`` are accepted."""
+        resource, _, query = path.partition("?")
+        match = _LIST_QUERY.fullmatch(query)
+        if method != "GET" or resource != "/sessions" or match is None:
+            raise FabricLivyError("Unsupported SDK resource operation.")
+        result = client.sessions.list(top=int(match[1]), skip=int(match[2]))
         return dict(result.raw)
