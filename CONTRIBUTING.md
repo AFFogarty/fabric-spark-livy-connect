@@ -19,7 +19,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,sdk]"
 $env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
-.\.venv\Scripts\python.exe -m pytest tests -q --ignore=tests\test_live_batch_analytics.py --ignore=tests\test_live_hc.py --ignore=tests\test_live_writes.py --ignore=tests\test_live_advanced.py --ignore=tests\test_live_materialized_views.py --ignore=tests\test_live_streaming.py
+.\.venv\Scripts\python.exe -m pytest tests -q --ignore=tests\test_live_batch_analytics.py --ignore=tests\test_live_hc.py --ignore=tests\test_live_writes.py --ignore=tests\test_live_advanced.py --ignore=tests\test_live_materialized_views.py --ignore=tests\test_live_streaming.py --ignore=tests\test_live_reattach.py
 .\.venv\Scripts\python.exe -m ruff check src tests examples tools
 .\.venv\Scripts\python.exe -m mypy
 ```
