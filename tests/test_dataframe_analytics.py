@@ -409,6 +409,42 @@ def test_literal_client_types(spark: SparkSession, literal: Any) -> None:
 
 
 @pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("1.23", "decimal(10,2)"),
+        ("-0.001", "decimal(10,3)"),
+        ("0.00", "decimal(10,2)"),
+        ("100", "decimal(10,0)"),
+        ("1E+3", "decimal(10,0)"),
+        ("0E-5", "decimal(10,5)"),
+        ("12345678901", "decimal(11,0)"),
+        ("123456789.12", "decimal(11,2)"),
+        ("0.3333333333333333333333333333", "decimal(28,28)"),
+        ("9" * 38, "decimal(38,0)"),
+        ("1E-38", "decimal(38,38)"),
+    ],
+)
+def test_decimal_literals_keep_their_digits(
+    spark: SparkSession, value: str, expected: str,
+) -> None:
+    """The pinned client declares every Decimal as decimal(10,0), whatever its digits.
+
+    Expected types were recorded from a Spark Connect 4.1.1 server, which widens them.
+    """
+    number = Decimal(value)
+    program = compile_plan(spark.table("t").filter(F.col("price") > number))
+    assert program.statements[-1] == (
+        f"_df1 = _df0.filter((_f.col('price') > _f.lit({str(number)!r}).cast({expected!r})))"
+    )
+
+
+@pytest.mark.parametrize("value", ["1E-39", "9" * 39, "1E+38"])
+def test_decimal_literals_over_38_digits_are_rejected(spark: SparkSession, value: str) -> None:
+    with pytest.raises(UnsupportedOperationError, match="at most 38 digits"):
+        compile_plan(spark.table("t").select(F.lit(Decimal(value))))
+
+
+@pytest.mark.parametrize(
     "datatype",
     [
         "int",
