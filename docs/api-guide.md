@@ -45,7 +45,7 @@ remote runtimes, and the finite-trigger streaming subset described below.
 | [Cache and checkpoints](advanced-usage.md#owned-cache-and-checkpoint-state) | Cache/persist/unpersist in classic sessions; create owned local checkpoints in classic/HC or durable checkpoints with an explicit classic-session storage root |
 | [Stateless ML](advanced-usage.md#stateless-ml-transformers) | Compose Tokenizer, RegexTokenizer, StopWordsRemover and Binarizer through standard `pyspark.ml` APIs |
 | [Python and pandas execution](advanced-usage.md#opt-in-python-and-pandas-execution) | Opt into scalar Python/pandas UDFs, registration, and pandas/Arrow map, grouped and cogrouped operations on remote PySpark 4.1.x with matching Python 3.13 major/minor and bundled cloudpickle |
-| [Session modes](sessions.md#optional-high-concurrency) | Use classic sessions, optional healthy [warm reuse](sessions.md#optional-livy-session-reuse), or HC with an owned REPL per client |
+| [Session modes](sessions.md#optional-high-concurrency) | Use classic sessions, optional healthy [warm reuse](sessions.md#optional-livy-session-reuse), HC with an owned REPL per client, or opt-in [reattach after client termination](sessions.md#reattach-after-client-termination) with bounded keepalives |
 | [Authentication](installation.md#authentication) | Choose Azure CLI, interactive browser, client secret, client certificate or an access token; select an existing published Fabric Environment |
 | [Development tools](troubleshooting.md#debugging-in-vs-code) | Use debugger-safe helper mode, [adapter logging](troubleshooting.md#optional-adapter-logging), the local Log Explorer and runnable [examples](examples.md#examples) |
 | [Workload validation](advanced-usage.md#reader-and-benchmark-validation) | Run generated-data checks, validate remote reader fixtures, or compare benchmark results with supplied trusted answers |
@@ -64,7 +64,10 @@ coverage, and the sections below for each API's prerequisites.
 triggers, listeners and `foreach` remain unsupported. Other exclusions are JDBC
 reads/writes and arbitrary data-source providers,
 catalog APIs outside the documented subset, global temporary views, parameterized SQL,
-public cancellation, concurrent actions within one session, and process-restart recovery.
+public cancellation, and concurrent actions within one session. Process-restart
+recovery is available only through the opt-in
+[reattach](sessions.md#reattach-after-client-termination) options, which never
+re-execute an unfinished operation.
 Supported SQL can read provider-qualified remote paths.
 
 The returned objects are upstream Spark Connect DataFrames. An inherited method

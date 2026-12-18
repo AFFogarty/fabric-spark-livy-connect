@@ -1,4 +1,4 @@
-# High concurrency and session reuse
+# High concurrency, session reuse and reattach
 
 [Back to the quick start](../README.md)
 
@@ -201,3 +201,222 @@ the adapter does not send keepalive heartbeats. Stop retained sessions in Fabric
 monitoring when finished. Turning reuse off affects new clients, not sessions
 retained earlier. With logging enabled, compare `livy_session_reused`,
 `livy_session_retained`, and `livy_session_expired` events and their remote IDs.
+
+## Reattach after client termination
+
+Every option in this section is opt-in and **off by default**. With the defaults,
+the connector behaves exactly as before: the Livy session is created lazily on
+first use, nothing is written locally, and close deletes the session.
+
+### All options default off
+
+| Option | Default | What enabling it does |
+| --- | --- | --- |
+| `reattach="auto"`, `"require"` or `"new"` | `"off"` | Tracks the Livy session in a private local record so a later process can attach to it |
+| `reattach_slot` | `"default"` | Names an independent tracked session; valid only with a tracked mode |
+| `spark.detach()` | not called | Ends this client but keeps the Livy session and its state |
+| `detach_on_interrupt=True` | `False` | `KeyboardInterrupt`/`SystemExit` inside a `with` block detaches instead of closing |
+| `keepalive_interval` | `None` | A live client sends a no-op statement after this many idle seconds (60-1800) |
+| `spark.detach(keep_alive_for=...)` | `None` | A detached keeper process sends keepalives for up to 24 hours |
+| `reattach` with `high_concurrency=True` | both off | Tracks only this client's HC allocation and REPL; see [High-concurrency reattach](#high-concurrency-reattach) |
+
+### Modes
+
+| Mode | Behavior |
+| --- | --- |
+| `"off"` | Today's behavior; no tracking |
+| `"auto"` | Attach when the slot holds a healthy, verified session. Create a new one only when the slot is empty, or its session is confirmed gone and the record is clean. Every other case raises `FabricReattachError` and keeps the record |
+| `"require"` | Attach or raise; never creates, deletes or discards anything |
+| `"new"` | Abandon the slot's previous session, then create and track a new one. The previous session is deleted only when its creation name and ownership marker both verify; otherwise it is left running and its ID is reported. A busy previous session gets up to `request_timeout` to become idle before it is left running; the replacement then has its own full `session_timeout` |
+
+```python
+from fabric.spark.livy.connect import FabricSparkSession
+
+spark = FabricSparkSession(
+    workspace_id=WORKSPACE,
+    lakehouse_id=LAKEHOUSE,
+    authentication="azure-cli",
+    reattach="auto",
+    reattach_slot="nightly-etl",
+)
+print(spark.reattach_info)
+spark.sql("CREATE OR REPLACE TEMPORARY VIEW recent AS SELECT 1 AS id")
+spark.detach()  # The Livy session and the temporary view survive.
+
+# Later, in another process:
+spark = FabricSparkSession(
+    workspace_id=WORKSPACE,
+    lakehouse_id=LAKEHOUSE,
+    authentication="azure-cli",
+    reattach="require",
+    reattach_slot="nightly-etl",
+)
+spark.table("recent").show()
+spark.stop()  # Deletes the tracked session and removes its record.
+```
+
+Tracked sessions attach or are created **eagerly** during construction, within
+`session_timeout` (`"new"` budgets its abandon and creation steps separately, as
+above), before the first Spark Connect request.
+`spark.reattach_info` reports the mode, whether the session was attached or
+created, its Livy ID, any previous ID and why it was discarded, the classified
+outcome of an operation the previous client did not finish, verified restored
+state (objects, functions, active and terminal streams), whether the client is
+fenced, and keepalive details.
+
+### Lifecycle
+
+- **`stop()`/`close()`** keep their destructive semantics. The record is first
+  marked as closing; it is removed only after the deletion is confirmed.
+  Otherwise a non-attachable cleanup record is kept, and a later
+  `reattach="new"` retries the cleanup.
+- **`spark.detach()`** waits for the running operation, persists the record and
+  ends this client. It never stops streams, removes owned state or deletes the
+  session.
+- **A killed or crashing process** runs no cleanup code, so the record stays
+  attachable. In debugger-safe mode, the helper process sees the parent's EOF,
+  stops accepting work, leaves the journal as it is and exits without remote
+  cleanup. A tracked helper runs in its own process group, so a terminal Ctrl+C
+  reaches only the owning process, which decides between close and detach. Only
+  an explicit close deletes the session; a broken pipe or an invalid control
+  message is treated like the parent's EOF.
+- **Context manager:** a normal exit or an ordinary exception runs `close()`.
+  Without `detach_on_interrupt=True`, **Ctrl-C inside a `with` block deletes the
+  session**, exactly as today. With it, `KeyboardInterrupt` and `SystemExit`
+  call `detach()` instead.
+- Interpreter exit without `stop()` leaves the record attachable.
+
+### Outcomes, the fence and acknowledgement
+
+Before every statement, the record journals an operation identifier, its kind
+and the statement's random envelope nonce; never code, SQL, plans or results.
+When a later process attaches, an unfinished statement is classified as
+`succeeded`, `failed` or `unknown` from Fabric's statement state, by re-decoding
+its output with the original nonce. **Nothing is ever re-executed.**
+
+A write or other mutation whose outcome is `failed` or `unknown`, or a previous
+client that ended unhealthy, **fences** the attached client: every operation
+raises `FabricUnknownOutcomeError` until you check the affected destination and
+call `spark.acknowledge_reattach()`. A failed outcome is not proof that no side
+effects happened.
+
+### What is restored
+
+The remote session keeps its temporary views, SQL settings, current database,
+connector-owned cached and checkpointed DataFrames, registered Python functions
+and finite streaming query runs. Ownership is recorded **inside the remote
+session** in the same statement as each change, and a verification statement
+returns it for local comparison. Only state that is both registered and still
+present is restored:
+
+- the logical database selection and registered Python function names;
+- streaming runs: `spark.streams.active` and `get(id)` return active restored
+  runs, and terminal runs are counted in `reattach_info`;
+- owned cached objects stay owned and count against `max_remote_objects`, but the
+  new client cannot address them; they are cleaned up at close.
+
+Spark Connect identity is not restored: old DataFrame and `StreamingQuery`
+objects from the previous process do not carry over. Attached sessions disable
+the read-analysis recovery path.
+
+If the previous client used Python functions or streaming, the new client must
+enable `allow_python_udfs` or `allow_streaming`; otherwise attach is refused.
+
+### Keepalives
+
+Keepalives keep Spark compute running and **consume Fabric capacity** for as long
+as they run. They are opt-in and bounded.
+
+- **`keepalive_interval`** (60-1800 seconds) starts a daemon thread in the owner
+  (the helper process in debugger-safe mode). After that many idle seconds, it
+  submits a no-op statement through the normal envelope, only when no operation
+  holds the client. It never creates a session, never runs while closing,
+  detached or fenced, and stops on close or detach. If a keepalive finds the
+  session gone or failed, the next operation raises a clear error and the thread
+  stops. It also works with `reattach="off"`.
+- **`spark.detach(keep_alive_for=seconds)`** (at most 86,400, 24 hours) starts a
+  small detached **keeper** process. It receives only non-secret data over a
+  pipe, acquires its own credential, holds the slot, sends journaled keepalives
+  (every `keepalive_interval`, or 300 seconds), and exits at its deadline.
+  It supports Azure CLI, or certificate authentication without a password;
+  other credentials are rejected because they would require passing a secret.
+- The keeper's environment is an allowlist: `PATH`, system, temporary, home and
+  profile directories, `XDG_CACHE_HOME`/`XDG_CONFIG_HOME`, `AZURE_CONFIG_DIR`,
+  `LANG`/`LC_*`, and `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE` and
+  `CURL_CA_BUNDLE`. Everything else is dropped, including proxies. If the keeper
+  needs a proxy, set `FABRIC_KEEPER_PROXY=true`: it then receives only the
+  scheme, host and port of `HTTPS_PROXY`/`HTTP_PROXY` (any user name, password,
+  path or query is removed, so an authenticating proxy is not supported) and a
+  plain `NO_PROXY` host list.
+- A reattaching client (`auto`, `require` or `new`) asks the keeper to stop,
+  then waits within `session_timeout`. `reattach_info.keeper_deadline` reports
+  the keeper it followed.
+- If the keeper is killed, Fabric's normal inactivity timeout applies again.
+- Whether a running stream by itself counts as activity for Fabric's inactivity
+  timeout has not been verified.
+
+### High-concurrency reattach
+
+With `high_concurrency=True`, a tracked client owns one HC allocation: a REPL in
+a Fabric-managed shared Livy session. Reattach tracks that allocation, never the
+shared session:
+
+- The record holds the allocation ID, the shared session ID and the REPL ID, all
+  UUID-validated. HC and classic records for one slot name are kept separately.
+- Verification requires `GET /highConcurrencySessions/{allocation}` to report the
+  same allocation, shared session and REPL in the `Idle` state. The ownership
+  marker and registry live in that REPL's globals and are compared locally.
+- `close()` and `reattach="new"` release **only the allocation**, and only when
+  its IDs and marker verify; otherwise the allocation is left as it is and its
+  ID is reported. The shared session is never deleted.
+- `session_tag` is a packing hint, never an identity binding.
+  `reattach_info.livy_session_id` is the shared session and
+  `reattach_info.hc_allocation_id` the allocation.
+- REPL state is private: temporary views, SQL settings and globals of one REPL
+  are not visible from another REPL of the same shared session.
+- The usual HC limits apply: no cache/persist, durable checkpoints or streaming.
+- Fabric offers no way to list HC allocations (`GET /highConcurrencySessions`
+  returns HTTP 405) and does not echo a name. A crash between journaling an
+  acquisition and Fabric's reply therefore always leaves an unresolved creation:
+  `auto` and `require` raise, and `reattach="new"` abandons the slot.
+- Keepalives are rejected with HC (`keepalive_interval` and `keep_alive_for`).
+  Keeping our REPL active would also keep the shared session running when no
+  other REPL uses it, extending shared compute beyond Fabric's own rules.
+
+Live probes on a test workspace found that after its client process was killed,
+an idle allocation kept its shared session and REPL IDs; a new process could
+submit statements to its REPL and read its earlier statements; and its globals,
+temporary views and settings survived. Releasing one allocation left the shared
+session and another REPL on it idle and usable. An allocation that nobody used
+was ended by Fabric (state `Dead`) about 20 minutes after its last statement,
+even while another REPL of the same shared session stayed active. Reattach
+within that window: afterwards, `auto` on a clean record acquires a new
+allocation without the old state, and `require` raises.
+
+### The local record
+
+- Location: `<user cache>/fabric-spark-livy-connect/reattach/<sha256>.json`,
+  with a `.lock` lease file. The key hashes the reuse identity scope (endpoint,
+  environment, schema, tenant, principal, application, scopes and backend) and
+  the slot, so another identity never sees the record.
+- Content: the creation and Livy IDs, the creation binding, the journal, health,
+  capabilities used and keeper metadata. **No credential, token, SQL, plan or
+  result is stored.** Reads are strict; a modified record is refused and kept.
+- The directory is created user-only. On POSIX a directory with a foreign owner
+  or group/other access is refused; links and reparse points are refused.
+- The lease is exclusive between processes on one host. It does **not** fence
+  other hosts, or other clients that use the Livy API directly.
+
+### Limitations
+
+- `reattach` cannot be combined with `livy_session_reuse=True`.
+- Tracked classic sessions are created with a `fabric-connect-<uuid>` Livy name,
+  which Fabric may show in monitoring.
+- In classic mode, a crash between journaling a creation and receiving Fabric's
+  reply is recovered by finding the unique session with that name. Fabric lists
+  a new session only after a short delay, so an empty listing is not treated as
+  proof; `auto` and `require` raise, and `reattach="new"` abandons the slot.
+  HC acquisitions cannot be recovered this way (see above).
+- Results that were never delivered are not re-delivered; operation-level
+  Spark Connect `ReattachExecute` is not provided.
+- Only finite stream triggers are supported, as elsewhere.

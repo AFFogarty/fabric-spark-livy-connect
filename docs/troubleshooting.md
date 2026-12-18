@@ -10,6 +10,7 @@
 | Classic, explicit `livy_session_reuse=True` | Publish a reusable ID only after successful, healthy Livy work; otherwise delete the owned session |
 | Classic session that started a streaming query | Never retain for reuse; stop owned active queries when healthy and idle, then delete the session. Delete directly if unhealthy or uncertain; retain checkpoint files |
 | `high_concurrency=True` | Attempt cancellation of known unfinished work, then release only this client's HC allocation; never delete shared compute |
+| Tracked, `reattach` other than `"off"` | Mark the record as closing, then delete the session (with HC, release only the allocation) like the default; remove the record only after confirmed deletion, otherwise keep a cleanup record. `detach()` and a killed process keep the session |
 
 Transient owned-session/allocation DELETE failures retry within a
 `request_timeout` cleanup budget (30 seconds by default). Authentication,
@@ -97,12 +98,56 @@ last cleanup message explains why the workload failed.
   arbitrary remote errors, cleanup failures or write-result overflows. A write
   may already have changed data; an unconfirmed write result still blocks the
   client and requires checking the destination before any retry.
+- **`FabricReattachError`:** a tracked session was not attached, created or
+  released safely. The message names the reason and, when known, the Livy
+  session ID; the error's `reason` attribute is a stable code. When
+  `reattach="new"` was replacing a session, `previous_livy_session_id` (with
+  HC, the allocation ID) and `previous_operation` name it and its unresolved
+  operation. The record is kept unless the message says otherwise. Common cases:
+  - *ownership marker* or *creation binding*: the session is not the one this
+    slot created, or its interpreter restarted. It was neither attached nor
+    deleted. Inspect it in Fabric; `reattach="new"` abandons the slot and
+    reports the ID instead of deleting an unverified session.
+  - *unconfirmed outcome* for a creation: a crash happened between journaling a
+    creation and Fabric's reply, and no unique session with the slot's name was
+    found yet. HC allocations cannot be listed, so with HC this always applies.
+    Use `reattach="new"`.
+  - *creation request was not sent*: the attach deadline expired or the client
+    closed before Fabric was asked for a session. Nothing was created and the
+    slot's previous record is unchanged; retry.
+  - *keep_alive_for is unavailable with high_concurrency=True*: HC keepalives
+    would extend shared compute; reattach an HC slot within Fabric's idle
+    lifetime of its allocation instead.
+  - *still running*: an operation from the previous client has not finished. It
+    is never interrupted or repeated; retry the attach later.
+  - *allow_python_udfs* or *allow_streaming*: the session holds state that needs
+    that option. Enable it, or use `reattach="new"`.
+  - *retry its cleanup* or *cleanup record was kept*: a previous close or
+    abandon could not confirm deletion. `reattach="new"` retries it. An
+    unresolved operation of the abandoned session stays in the record and is
+    named in the message and in `reattach_info.previous_operation` (for
+    example *Previous operation: write (unknown)*); check its destination.
+  - *already uses this reattach slot* or *Timed out waiting for another
+    process*: another client owns the slot. Detach or close it, or choose
+    another `reattach_slot`.
+  - *keepalive process did not confirm startup*: the session was detached, but
+    no keeper runs, so Fabric's inactivity timeout applies.
+- **"This reattached session is fenced":** the previous client left a write or
+  other mutation whose outcome is failed or unknown, or ended unhealthy.
+  `reattach_info.previous_operation` names its kind and outcome. Check the
+  affected destination, then call `spark.acknowledge_reattach()`. Nothing is
+  replayed automatically.
+- **"detected by a keepalive":** with `keepalive_interval`, an idle keepalive
+  found the session gone or its interpreter failed. No operation was submitted;
+  create a new session (or use `reattach="auto"`).
 - **No printed output yet:** startup, session-lease waits, and remote statement
   polling can precede the first result. A `livy_statement_prepared` log event
   does not prove acceptance or completion. Check Fabric state and the complete
   traceback, not only the last cleanup message.
 
 Forced process/debugger termination does not guarantee cleanup or reuse.
+With an opt-in tracked mode it leaves an attachable record instead; see
+[reattach](sessions.md#reattach-after-client-termination).
 Release acknowledgement is not proof that Fabric has already reclaimed compute,
 and session closure is not a transaction rollback.
 
@@ -118,6 +163,9 @@ name or derive it from the Python filename. Classic runs have been observed as
 [documents HC names](https://learn.microsoft.com/en-us/fabric/data-engineering/high-concurrency-livy#monitoring)
 as `HC_<LakehouseName>_<LivySessionId>`, using the **underlying** Livy session ID,
 not the HC allocation or REPL ID.
+
+Tracked sessions (opt-in `reattach`) are created with a `fabric-connect-<uuid>`
+Livy session name, which Fabric may also display.
 
 Several HC clients may therefore share one monitoring activity. The optional
 `session_tag` requests packing; it does not set that activity's name. Correlate
