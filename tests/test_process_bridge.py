@@ -53,13 +53,50 @@ def test_credentials_are_frozen_and_secrets_redacted() -> None:
         credentials.authentication = "interactive"  # type: ignore[misc]
 
 
+@pytest.mark.parametrize("pipelines", [False, True])
+def test_only_pipeline_helpers_leave_the_console_process_group(
+    monkeypatch: pytest.MonkeyPatch, pipelines: bool,
+) -> None:
+    """A console Ctrl-C reaches a pipeline run only through the Interrupt RPC.
+
+    Sharing the console group, the helper received the Ctrl-C too: POSIX SIGINT tore the
+    bridge down mid-run, and on Windows the pending KeyboardInterrupt fired at close() so
+    the helper never confirmed cleanup. Other sessions keep the original spawn exactly.
+    """
+    launched: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def popen(*args: object, **kwargs: object) -> None:
+        launched.append((args, kwargs))
+        raise OSError("not launched")
+
+    monkeypatch.setattr(process.subprocess, "Popen", popen)
+    settings = FabricConfig(
+        WORKSPACE, LAKEHOUSE, livy_client="custom", allow_pipelines=pipelines,
+    )
+    with pytest.raises(FabricSparkError, match="Could not launch"):
+        ProcessBridge(settings, options())
+    [(arguments, keywords)] = launched
+    assert arguments == ([sys.executable, "-m", "fabric.spark.livy.connect.worker"],)
+    spawn: dict[str, object] = {
+        "stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL,
+        "bufsize": 0, "close_fds": True,
+    }
+    if pipelines and sys.platform == "win32":
+        spawn["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    elif pipelines:
+        spawn["start_new_session"] = True
+    assert keywords == spawn
+
+
 def test_request_roundtrip_preserves_types_and_all_options() -> None:
     settings = FabricConfig(
         WORKSPACE, LAKEHOUSE, default_schema="dbo", environment_id=WORKSPACE,
         livy_client="sdk",
         livy_session_reuse=True, session_timeout=81, execution_timeout=82.5,
         request_timeout=3.5, poll_interval=0.01, max_display_rows=1,
-        max_display_bytes=2, max_result_rows=3, max_result_bytes=4, allow_streaming=True,
+        max_display_bytes=2, max_result_rows=3, max_result_bytes=16_385, allow_streaming=True,
+        allow_pipelines=True, pipeline_error_detail="full",
+        allow_fabric_streaming_tables=True,
     )
     credentials = CredentialOptions(
         authentication="client-certificate", tenant_id=WORKSPACE, client_id=LAKEHOUSE,
@@ -74,6 +111,9 @@ def test_request_roundtrip_preserves_types_and_all_options() -> None:
     assert type(decoded[0].livy_session_reuse) is bool
     assert type(decoded[0].max_result_rows) is int
     assert decoded[0].allow_streaming is True
+    assert decoded[0].allow_pipelines is True
+    assert decoded[0].pipeline_error_detail == "full"
+    assert decoded[0].allow_fabric_streaming_tables is True
     assert process._decode_request(process._request(config(), options(), None)) == (
         config(), options(), None,
     )
@@ -104,6 +144,7 @@ def test_high_concurrency_request_roundtrip(tag: str | None) -> None:
     {"high_concurrency": True, "session_tag": " \t"},
     {"high_concurrency": True, "session_tag": "\u00e9" * 129},
     {"high_concurrency": True, "allow_streaming": True},
+    {"high_concurrency": True, "allow_pipelines": True},
 ])
 def test_helper_rejects_invalid_high_concurrency_combinations(updates: dict[str, object]) -> None:
     request = process._request(config(), options(), None)
@@ -145,6 +186,10 @@ def test_ipc_size_limits() -> None:
     ("config", "session_tag", False),
     ("config", "sql_passthrough", 1), ("config", "sql_passthrough", "true"),
     ("config", "allow_streaming", 1), ("config", "allow_streaming", None),
+    ("config", "allow_pipelines", 1), ("config", "allow_pipelines", "true"),
+    ("config", "pipeline_error_detail", None), ("config", "pipeline_error_detail", "verbose"),
+    ("config", "allow_fabric_streaming_tables", 1),
+    ("config", "allow_fabric_streaming_tables", "true"),
     ("credentials", "send_certificate_chain", 1), ("credentials", "access_token", 12),
     ("credentials", "authentication", None),
 ])

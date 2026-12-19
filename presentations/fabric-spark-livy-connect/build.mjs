@@ -30,12 +30,12 @@ function text(s, x, y, w, h, value, size = 24, extra = {}) {
 }
 
 function slide(section, title, subtitle, notes, theme = "light") {
-  notes = `Capability refresh, December 17, 2026. Evidence reference, not the spoken talk track:
+  notes = `Dev8 capability refresh, December 18, 2026. Evidence reference, not the spoken talk track:
 Microsoft Fabric Livy SDK is the default (livy_client="sdk"); livy_client="custom" is an explicit fresh-session fallback, never automatic retry. Install the separate SDK first and verify both wheels against dist/SHA256SUMS. This community preview is not an official Microsoft release.
-The committed dev4 handoff recorded 4,551 installed-SDK offline passes and 2,078 SDK-free passes with 47 expected skips on December 16. All 11 public post-merge hosted checks passed, including SDK Windows/Linux x Python 3.11-3.13. These results qualify that exact handoff, not later README metadata edits.
-Fabric materialized lake views (FMLV) use native SQL on schema-enabled lakehouses. Streaming is separately opt-in, finite-trigger and dedicated-classic only, with explicit checkpoints and no HC. Notebook @fmlv definitions and SQL STREAM relations are not supported.
-Earlier dev2 FMLV/issue-fix live evidence: 50 passes plus one expected skip per backend; the generated MLV example also passed on both. Contributor streaming live evidence is separately attributed, not fresh maintainer dev4 live qualification.
-Historical December 11/12 totals remain in the presentation guide, not additive totals. Rebuilding slides does not run Fabric or authorize publication. A changed root README requires a new versioned artifact before promotion. Source/evidence: docs/api-guide.md and docs/development.md#current-validation.
+Dev8 adds opt-in Spark Declarative Pipelines (SDP) through the existing Fabric Livy driver, with no hosted Connect server. allow_pipelines=False by default; dedicated classic only, incompatible with reattach. Python @dp definitions and SQL pipeline definitions create same-lakehouse Delta datasets on a schema-enabled lakehouse; reads can span schemas. run_pipeline(spark, spec) borrows the session; spark-pipelines init/run/dry-run owns and closes its run session. No detached runs or cross-lakehouse dataset writes.
+SDP streaming tables, finite-trigger Structured Streaming (allow_streaming), and native Fabric Kafka streaming tables (allow_fabric_streaming_tables=False by default, normal mode) are distinct. FabricKafka CREATE/REFRESH through Livy is blocked by MLV_STREAMING_INVALID_CONNECTION; failed CREATE can leave a draft. Issue 25 tracks the backend blocker; issue 26's connector support was implemented by public PR 27, not a backend fix.
+Historical dev7 installed-wheel live evidence recorded 72 passes and one expected runtime-profile skip per backend (custom combines initial and recovery runs). It does not qualify dev8. No new dev8 live tests were run: the user explicitly prohibited them. Offline/CI qualification is separate; no new counts are claimed here.
+Historical dev4 and December 11/12 totals remain in the presentation guide, not additive totals. Rebuilding slides does not run Fabric or authorize publication. Source/evidence: docs/api-guide.md and docs/development.md#current-validation.
 
 ` + notes;
   const s = { section, title, notes, theme: themes[theme], items: [] };
@@ -83,13 +83,13 @@ function code(s, x, y, w, h, label, value, accent = blue, fontSize = 19) {
 This is a preview client-side connector, built on the real OSS Spark Connect Python client. For supported batch workloads, the message is two lines of change: the session import and session creation. Supported downstream Spark transformation logic can remain unchanged. This does not promise that arbitrary Spark or Databricks-specific applications migrate in two lines; target, credentials, dependencies, and workload compatibility remain prerequisites.
 The leadership story is reuse: existing Fabric Spark execution and Livy APIs do the remote work. The connector now uses Microsoft's Fabric Livy SDK by default for API operations, while retaining its own translation, ownership and safety policies. We are not asking for a new remotely hosted gateway, server fleet, or Fabric platform modification.
 Both existing Livy modes matter: classic sessions, with optional healthy warm reuse across matching runs, and opt-in High Concurrency, with per-client REPL isolation and Fabric-controlled compute packing.
-Current capabilities include Fabric materialized lake view SQL (FMLV), opt-in finite-trigger Structured Streaming, bounded SQL pass-through, schema and typed results, local DataFrames, catalog/readers, batch analytics/writes and session modes. The current client is pinned to 4.1.1 for Fabric Runtime 2.0 (Spark 4.1, Python 3.13). Streaming and executable Python are separate constructor opt-ins with their own compatibility and ownership limits.
-This presentation is intended for a mixed engineering and leadership audience, approximately 11-13 minutes.
+Current capabilities include opt-in Spark Declarative Pipelines, Fabric materialized lake view SQL (FMLV), opt-in finite-trigger Structured Streaming, bounded SQL pass-through, schema and typed results, local DataFrames, catalog/readers, batch analytics/writes and session modes. Native Fabric Kafka streaming-table support is separate and currently backend-blocked through Livy. The client is pinned to 4.1.1 for Fabric Runtime 2.0 (Spark 4.1, Python 3.13). These opt-ins retain separate compatibility and ownership limits.
+This presentation is intended for a mixed engineering and leadership audience, approximately 12-14 minutes.
 Source: README.md introduction; docs/api-guide.md#supported-scope; docs/api-guide.md#how-it-works.`,
     "dark",
   );
   text(s, 64, 281, 660, 116, "Familiar Spark.\nBuilt on Fabric.", 42, { color: mint, bold: true });
-  text(s, 64, 420, 640, 100, "SQL + batch + FMLV.\nFinite-trigger streaming, opt in.", 26);
+  text(s, 64, 420, 640, 100, "SQL + batch + FMLV + SDP.\nStreaming paths, distinct opt-ins.", 26);
   text(s, 64, 569, 630, 46, "No additional Spark Connect server tier.", 24, { color: s.theme.muted });
   shape(s, "ellipse", 850, 130, 304, 304, "transparent", "30465F", { lineWidth: 2 });
   shape(s, "ellipse", 892, 172, 220, 220, "transparent", "366979", { lineWidth: 2 });
@@ -365,7 +365,7 @@ Sources: docs/api-guide.md#fabric-materialized-lake-views; docs/examples.md.`,
     "Finite-trigger Structured Streaming",
     "Process available data.\nResume from a checkpoint.",
     "Dedicated classic session with allow_streaming=True; no High Concurrency.",
-    `Explain the deliberately bounded phase-one streaming contract. A dedicated classic client must opt in with allow_streaming=True. Only availableNow or the deprecated once trigger is supported; processingTime, continuous/default unbounded triggers and SQL STREAM relations stay rejected. SQL pass-through does not enable them.
+    `Explain the deliberately bounded phase-one streaming contract. A dedicated classic client must opt in with allow_streaming=True. Only availableNow or the deprecated once trigger is supported; processingTime and continuous/default unbounded triggers stay rejected. SQL STREAM relations are pipeline-only; normal SQL pass-through does not enable them.
 The code assumes that spark is already configured for streaming, dbo.orders is an authorized Delta source, dbo.orders_copy is the intended sink and CHECKPOINT is a dedicated remote path such as Files/checkpoints/orders_copy. The checkpoint must not overlap a source or sink. It belongs to this query and is not supplied by the batch checkpoint_storage_root setting.
 A timed wait does not stop a query; this example explicitly stops on timeout and raises. No concurrent action should run during a wait. Healthy close stops owned active runs, then deletes the session; a session that started streaming is never warm-retained. The connector does not delete checkpoints or reattach across processes.
 Show examples/structured_streaming.py for generated-data table/checkpoint restart and Parquet-to-JSON scenarios with exact results and disposable cleanup. Obtain explicit billable approval first. foreachBatch also requires trusted Python opt-in and compatible dependencies; no callback is needed for these examples.
@@ -387,6 +387,49 @@ Sources: docs/api-guide.md#structured-streaming-phase-1-opt-in; docs/examples.md
 
 {
   const s = slide(
+    "Spark Declarative Pipelines  /  dev8",
+    "Define a graph.\nRun on the Fabric driver.",
+    "allow_pipelines=True; existing Livy execution, no hosted Connect server.",
+    `SDP is opt-in: allow_pipelines defaults to False. The bridge validates Python and SQL definitions locally, then registers the graph with Spark 4.1's pipeline engine on the Fabric driver through one Livy statement. Events stream back during the blocking run.
+Use unmodified pyspark.pipelines Python decorators such as @dp.materialized_view and @dp.table, or SQL CREATE MATERIALIZED VIEW, CREATE STREAMING TABLE and CREATE FLOW definitions. SDP materialized views are pipeline datasets, not Fabric materialized lake views; native FMLV remains spark.sql outside the pipeline.
+A schema-enabled lakehouse is required. Delta datasets may target any schema in the session lakehouse; multi-schema reads are supported, including authorized cross-lakehouse reads. Cross-lakehouse dataset writes and non-Delta sinks are rejected.
+run_pipeline(spark, spec) borrows the caller's existing session and never stops it. The spark-pipelines CLI supports init, run and dry-run; run commands own and close their session. Dry-run validates through the engine, not a promise of zero remote execution. Configure target, identity, remote storage and permissions first.
+SDP requires a dedicated classic session, cannot combine with HC or session reattach, and does not support detached runs. Interrupt stops the run on the driver and leaves the session usable; uncertain writes are never replayed.
+See examples/spark_declarative_pipelines.py and examples/sdp_pipeline. No dev8 live tests were run; user explicitly prohibited them. Sources: docs/api-guide.md#spark-declarative-pipelines-opt-in.`,
+  );
+  code(s, 64, 284, 694, 312, "PYTHON ENTRY POINT  /  CALLER-OWNED SESSION", [
+    "from fabric.spark.livy.connect import FabricSparkSession",
+    "from fabric.spark.livy.connect.pipeline_cli import run_pipeline",
+    "",
+    "with FabricSparkSession(",
+    "    **fabric_options, allow_pipelines=True",
+    ") as spark:",
+    '    run_pipeline(spark, "sdp_pipeline/spark-pipeline.yml")',
+  ].join("\n"), blue, 18);
+  card(s, 782, 284, 434, 312, "PYTHON + SQL", "Same lakehouse.\nMultiple schemas.", "@dp decorators + SQL definitions.\nSchema-enabled; Delta datasets.\nCLI: init / run / dry-run.\nNo HC, reattach or detached runs.");
+  footnote(s, "Examples: spark_declarative_pipelines.py + sdp_pipeline. New dev8 functionality is not live-qualified.");
+}
+
+{
+  const s = slide(
+    "Three streaming contracts",
+    "Same words.\nDifferent engines and lifetimes.",
+    "Independent flags default False. Never infer one opt-in from another.",
+    `Distinguish these three contracts before choosing a workload. SDP CREATE STREAMING TABLE in a pipeline SQL file is Spark's graph-engine statement, backed by Delta and pipeline storage checkpoints. It is not Fabric Kafka streaming-table syntax, regardless of allow_fabric_streaming_tables.
+Finite-trigger Structured Streaming uses allow_streaming=True, readStream/writeStream and explicit checkpoints. It is dedicated-classic only and session-owned; close stops owned active queries. Only availableNow and once triggers are supported.
+Native Fabric Kafka streaming tables use a separate normal-mode allow_fabric_streaming_tables=True flag. CREATE and REFRESH execute outside pipelines through Fabric's parser and can start Fabric-managed ingestion that outlives close. SQL pass-through never bypasses the flag. Kafka credentials belong to a Fabric connection, not inline options.
+Current Fabric Runtime 2.0 Livy CREATE/REFRESH is blocked by MLV_STREAMING_INVALID_CONNECTION, even for a connection working in a notebook. Failed CREATE can leave a draft table requiring deliberate OneLake cleanup. Use notebooks for creation/refresh until Fabric lifts the blocker; the connector can read existing tables. Do not demonstrate the Kafka mutation path or promise a fix.
+Issue 25 tracks that backend blocker; issue 26 was implemented by public PR 27. Connector syntax support is not backend qualification.
+No dev8 live tests were run, as explicitly prohibited. All paths retain no uncertain-write replay; no cross-lakehouse SDP dataset writes or detached pipeline runs. Sources: docs/api-guide.md#spark-declarative-pipelines-opt-in and #fabric-streaming-tables-opt-in.`,
+  );
+  card(s, 64, 284, 368, 312, "SDP", "Graph-engine\nstreaming tables", "allow_pipelines\nPython @dp + pipeline SQL.\nSame-lakehouse Delta datasets.\nBlocking, caller or CLI session.");
+  card(s, 456, 284, 368, 312, "STRUCTURED STREAMING", "Finite-trigger\nowned queries", "allow_streaming\nreadStream / writeStream.\navailableNow / once only.\nClose stops owned queries.");
+  card(s, 848, 284, 368, 312, "FABRIC KAFKA", "Backend-blocked\nthrough Livy", "allow_fabric_streaming_tables\nNormal-mode CREATE / REFRESH.\nFabric-managed ingestion.\nMay outlive session close.");
+  footnote(s, "Kafka blocker: MLV_STREAMING_INVALID_CONNECTION (issue 25). Issue 26 / PR 27 adds support, not a Fabric fix.");
+}
+
+{
+  const s = slide(
     "The opportunity",
     "Bring Spark Connect code\nto Fabric.",
     "",
@@ -394,7 +437,7 @@ Sources: docs/api-guide.md#structured-streaming-phase-1-opt-in; docs/examples.md
 For developers: change the session import and creation, then retain supported Spark workload logic.
 For leaders: use existing Livy and Fabric Spark investment instead of adding a separately hosted Spark Connect server tier.
 The next step is a focused pilot, not a blanket migration promise. Download both wheels and trusted checksums without cloning, install SDK first then connector in a dedicated environment, sign in, set IDs, and run either independent DataFrame or SQL example from README.md. Azure CLI is one authentication option; interactive, client secret, client certificate and supplied-token methods are also implemented with their prerequisites.
-Choose a representative supported application: batch analytics, native FMLV SQL or a separately authorized finite-trigger stream. Select its runtime, published Fabric Environment and compatible Livy mode, verify outputs and measure operating implications. Keep the explicit custom fallback available, but never replay uncertain work by switching backends. The dev4 public preview and hosted qualification are recorded; a changed root README still needs a new versioned artifact before promotion, and streaming maintainer live qualification needs separate authorization.
+Choose a representative supported application: batch analytics, native FMLV SQL, an SDP graph or a separately authorized finite-trigger stream. Select its runtime, published Fabric Environment and compatible Livy mode, verify outputs and measure operating implications. Keep the explicit custom fallback available, but never replay uncertain work by switching backends. Dev7's 72 passes and one expected skip per backend are historical only. Dev8 live tests were explicitly prohibited and were not run; offline/CI qualification remains separate. Do not pilot native Kafka CREATE/REFRESH as working through Livy while issue 25's backend blocker remains.
 Ask: which existing client-side Spark workflow should we pilot first?
 Do not suggest that Fabric capacity or connector support is free. The value is in avoiding a parallel server tier while improving access to existing execution capabilities.
 Sources: README.md; docs/api-guide.md#supported-scope; docs/development.md#current-validation.`,
@@ -407,7 +450,7 @@ Sources: README.md; docs/api-guide.md#supported-scope; docs/development.md#curre
     text(s, x, 487, 350, 38, b, 23, { color: s.theme.muted });
   });
   shape(s, "roundRect", 64, 571, 1152, 66, "173C3A", "397F72");
-  text(s, 88, 587, 1104, 42, "Next step: pilot batch, FMLV or a finite stream; verify outputs and cost.", 25, {
+  text(s, 88, 587, 1104, 42, "Next: evaluate batch, FMLV, SDP or finite streams; Kafka remains blocked.", 25, {
     bold: true, color: mint,
   });
 }
@@ -417,6 +460,7 @@ for (const [index, s] of slides.entries()) {
     if (item.x < 0 || item.y < 0 || item.x + item.w > W || item.y + item.h > H) {
       throw new Error(`Off-slide item on slide ${index + 1}: ${JSON.stringify(item)}`);
     }
+    if (slides.length > 13) throw new Error("Presentation must not exceed 13 slides");
   }
   if (!s.notes.trim()) throw new Error(`Speaker notes missing on slide ${index + 1}`);
 }
@@ -506,7 +550,7 @@ const html = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="Fabric Spark Livy Connect: supported Spark code, Fabric materialized lake views (FMLV), finite-trigger streaming and existing Fabric Livy. An offline presentation with speaker notes.">
+<meta name="description" content="Fabric Spark Livy Connect dev8: opt-in Spark Declarative Pipelines, FMLV, finite-trigger streaming and the Fabric Kafka Livy blocker. Existing Livy, no hosted Connect server. Offline presentation with speaker notes; no new live qualification.">
 <title>Fabric Spark Livy Connect | Presentation</title>
 <style>
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:#080f1b;font-family:"Segoe UI",Arial,sans-serif;color:#f4f8fc;overflow:hidden}

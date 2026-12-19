@@ -8,8 +8,9 @@ and explicit custom transport; it does not expand the API subset below.
 
 ## How it works
 
-A preview Python connector for **SQL, batch DataFrames and opt-in finite-trigger
-Structured Streaming on Microsoft Fabric Spark**. It uses the real OSS Spark Connect client and an
+A preview Python connector for **SQL, batch DataFrames, opt-in finite-trigger
+Structured Streaming and Spark Declarative Pipelines on Microsoft Fabric Spark**.
+It uses the real OSS Spark Connect client and an
 automatically managed, authenticated local bridge to execute ordinary PySpark
 through existing Fabric Livy APIs. No remote adapter, hosted gateway, local Java,
 or Fabric platform changes are required.
@@ -24,7 +25,7 @@ Use familiar Spark SQL and DataFrame APIs to discover data, run batch analytics,
 read and write remote data, manage views and table structure, and retrieve typed
 results locally. The connector also supports owned cache/checkpoint state,
 selected stateless ML transforms, opt-in Python/pandas execution on compatible
-remote runtimes, and the finite-trigger streaming subset described below.
+remote runtimes, and the separately gated streaming and pipeline subsets below.
 
 ### Capabilities at a glance
 
@@ -42,6 +43,8 @@ remote runtimes, and the finite-trigger streaming subset described below.
 | [Materialized lake views](#fabric-materialized-lake-views) | Create table-based or OneLake file-ingesting Fabric materialized lake views with constraints, refresh hints, partitions and properties; refresh, rename, drop, list and show their definitions |
 | [Batch writes](#batch-writes) | Use V1/V2 writers, merge and SQL writes for supported remote tables and file formats |
 | [Structured Streaming](#structured-streaming-phase-1-opt-in) | Opt into finite `availableNow`/`once` streams from Delta tables or remote files into Delta tables, file paths or `foreachBatch`, with query status, progress and await controls |
+| [Spark Declarative Pipelines](#spark-declarative-pipelines-opt-in) | Opt into SQL/Python pipeline definitions, blocking runs, refresh selection and remote dry-run through the Fabric driver's engine; dedicated sessions only |
+| [Fabric Kafka streaming tables](#fabric-streaming-tables-opt-in) | Separate experimental CREATE/REFRESH SQL gate with strict options and redacted diagnostics; Livy connection resolution remains service-blocked |
 | [Cache and checkpoints](advanced-usage.md#owned-cache-and-checkpoint-state) | Cache/persist/unpersist in classic sessions; create owned local checkpoints in classic/HC or durable checkpoints with an explicit classic-session storage root |
 | [Stateless ML](advanced-usage.md#stateless-ml-transformers) | Compose Tokenizer, RegexTokenizer, StopWordsRemover and Binarizer through standard `pyspark.ml` APIs |
 | [Python and pandas execution](advanced-usage.md#opt-in-python-and-pandas-execution) | Opt into scalar Python/pandas UDFs, registration, and pandas/Arrow map, grouped and cogrouped operations on remote PySpark 4.1.x with matching Python 3.13 major/minor and bundled cloudpickle |
@@ -64,7 +67,8 @@ coverage, and the sections below for each API's prerequisites.
 triggers, listeners and `foreach` remain unsupported. Other exclusions are JDBC
 reads/writes and arbitrary data-source providers,
 catalog APIs outside the documented subset, global temporary views, parameterized SQL,
-public cancellation, and concurrent actions within one session. Process-restart
+general-purpose public cancellation, and concurrent actions within one session.
+SDP has its own bounded driver interruption contract. Process-restart
 recovery is available only through the opt-in
 [reattach](sessions.md#reattach-after-client-termination) options, which never
 re-execute an unfinished operation.
@@ -795,3 +799,220 @@ listeners (`addListener`/`removeListener`), `foreach`,
 Delta change-feed reads, stateful Python (`applyInPandasWithState`,
 `transformWithStateInPandas`), high-concurrency sessions, and detaching or
 reattaching to queries across client processes.
+
+## Spark Declarative Pipelines (opt-in)
+
+The dev8 handoff is offline/hosted-qualified only; no new maintainer live Fabric
+qualification was run. Use the [guarded generated-data runner](../examples/spark_declarative_pipelines.py)
+and [SQL/Python project](../examples/sdp_pipeline/README.md). SDP streaming datasets
+are distinct from standalone finite-trigger streams and Fabric Kafka streaming tables.
+
+[Spark Declarative Pipelines](https://spark.apache.org/docs/4.1.1/declarative-pipelines-programming-guide.html)
+(SDP) are disabled by default (`allow_pipelines=False`). Opt in on a dedicated session;
+`allow_pipelines=True` cannot be combined with `high_concurrency=True`. SQL files and
+the unmodified `pyspark.pipelines` Python API (`@dp.materialized_view`, `@dp.table`,
+`@dp.temporary_view`, `@dp.append_flow`, `dp.create_streaming_table` and
+`dp.create_sink`) are supported. Fabric exposes no Spark Connect server, so the bridge
+validates every definition locally as it arrives, keeps the dataflow graph locally and,
+on `StartRun`, registers it with Spark 4.1's pipeline engine on the Fabric driver in one
+Livy statement. Events stream back while the run executes.
+
+### Running a pipeline
+
+`dry-run` validates on **remote Fabric**, consumes capacity and may create graph
+state/storage; it is not an offline or read-only permission check. `init` is local.
+Obtain authorization before either run command.
+
+The `spark-pipelines` command matches the launcher in full Spark distributions
+(pyspark-client ships neither that launcher nor a Spark Connect server):
+
+```powershell
+spark-pipelines init --name my_pipeline
+cd my_pipeline
+$env:FABRIC_WORKSPACE_ID = "<workspace-id>"
+$env:FABRIC_LAKEHOUSE_ID = "<lakehouse-id>"
+spark-pipelines dry-run
+spark-pipelines run
+spark-pipelines run --refresh dbo.orders --full-refresh dbo.events
+spark-pipelines run --full-refresh-all --spec path/to/spark-pipeline.yml
+```
+
+It supports `init`, `run` and `dry-run`, the OSS flags (`--spec`, `--full-refresh`,
+`--full-refresh-all`, `--refresh`), and the OSS spec discovery: `spark-pipeline.yml` or
+`spark-pipeline.yaml` in the current directory or a parent. The Fabric target comes from
+`--workspace-id`, `--lakehouse-id` and `--environment-id`, or from `FABRIC_WORKSPACE_ID`,
+`FABRIC_LAKEHOUSE_ID` and `FABRIC_ENVIRONMENT_ID` in the environment or in a `.env` file
+in the current directory or a parent. Other options are `--authentication azure-cli|interactive`
+(secret-free flows only), `--tenant-id`, `--pipeline-error-detail` and
+`--allow-python-udfs`. `init` writes the OSS sample project with a
+`Files/spark-pipelines/<name>` storage root.
+
+From Python, `run_pipeline` uses an existing session:
+
+```python
+from fabric.spark.livy.connect import FabricSparkSession
+from fabric.spark.livy.connect.pipeline_cli import run_pipeline
+
+with FabricSparkSession(
+    workspace_id="<workspace-id>",
+    lakehouse_id="<lakehouse-id>",
+    authentication="azure-cli",
+    allow_pipelines=True,
+) as spark:
+    run_pipeline(spark, "my_pipeline/spark-pipeline.yml", dry=True)
+    run_pipeline(spark, "my_pipeline/spark-pipeline.yml", full_refresh=["dbo.events"])
+    spark.table("dbo.orders_summary").show()
+```
+
+Session ownership follows OSS. The command creates its own session and stops it when the
+run ends. `run_pipeline(spark, spec)` borrows the caller's session and never stops it.
+A run blocks while it streams events. Ctrl-C (`KeyboardInterrupt`) or
+`spark.interruptAll()` requests bounded stop on the Fabric driver. After a confirmed
+stop the session remains usable. If Ctrl-C cannot confirm driver stop, the helper
+raises an explicit error rather than silently claiming success; close the owning
+session and inspect Fabric before retrying or deleting checkpoints. Session
+closure/stop is not transactional rollback. In debugger-safe mode, a pipeline session starts its isolated bridge
+process in its own process group, so a console Ctrl-C reaches the run only through
+this interrupt. Detached runs are a planned follow-up that would compose with session
+reattach.
+
+The spec `storage` must be `Files/<folder>` in the session lakehouse or an absolute
+`abfss://` URI; it holds streaming checkpoints. Spec `configuration` entries become graph
+SQL settings; they must be allowlisted session settings and are not applied to the
+session itself. The spec `database` (or `schema`) sets the default schema, falling back
+to the session `default_schema` and then to the lakehouse default.
+
+### SQL files
+
+Pipeline `.sql` files accept the statements that OSS `SqlGraphRegistrationContext`
+accepts:
+
+| Statement | Notes |
+| --- | --- |
+| `SET key = value` | Allowlisted session settings; applies to later flows in the file |
+| `USE {NAMESPACE\|DATABASE\|SCHEMA} schema` | Also `spark_catalog.schema`; a bare `USE x` is rejected, as in OSS |
+| `SET CATALOG spark_catalog` | Fabric has only the session catalog. As in OSS, it clears the current schema, so follow it with `USE SCHEMA` before unqualified definitions |
+| `CREATE MATERIALIZED VIEW name [(columns)] [USING delta] [PARTITIONED BY (...)] [COMMENT '...'] [TBLPROPERTIES (...)] AS query` | |
+| `CREATE STREAMING TABLE name [...] [AS query]` | `STREAM(table)` or `STREAM table` after `FROM` or `JOIN` |
+| `CREATE FLOW name [COMMENT '...'] AS INSERT INTO target BY NAME query` | Flow names are unqualified |
+| `CREATE [OR REPLACE] VIEW name [(columns)] [COMMENT '...'] [TBLPROPERTIES (...)] AS query` | Persisted catalog view |
+| `CREATE [OR REPLACE] {TEMPORARY\|TEMP} VIEW name [(columns)] AS query` | Pipeline-scoped |
+
+- Dataset, view and flow-target names may be `name`, `schema.name` or
+  `spark_catalog.schema.name`, in any schema of the session lakehouse. Names in other
+  lakehouses are rejected. Queries may read tables in other schemas, and tables in other
+  lakehouses as `lakehouse.schema.table`.
+- Comments and hints are allowed only between statements.
+- `CREATE MATERIALIZED LAKE VIEW` is a Fabric materialized lake view, not a pipeline
+  dataset; run it with `spark.sql()` outside the pipeline.
+
+### Python definitions
+
+Python files use `pyspark.pipelines` unchanged. Each flow's query passes the same
+relation, expression and function allowlists as `spark.sql`/DataFrame actions. In
+addition:
+
+- Python UDFs need `allow_python_udfs=True` and the same Python major.minor and
+  cloudpickle versions locally and on Fabric.
+- Remote reads need remote paths; cached or checkpointed DataFrames are rejected.
+- Size bounds apply.
+- `spark.sql(...)` inside a query function may use `STREAM(...)` relations.
+- While definitions are registered, `spark.sql` accepts only read queries and other
+  commands (writes, view creation) are rejected, as OSS blocks them.
+- Tables use the Delta format. Sinks support `format="delta"` with a remote `path` option.
+  Kafka and other sinks are rejected.
+- Source locations keep only file base names.
+
+### How Fabric is handled
+
+- **Parsing.** Fabric's parser extension claims `CREATE ... STREAMING TABLE` and
+  materialized lake view syntax. Each run therefore uses a private clone of the Livy
+  session's SparkSession whose parser chain omits Fabric's extension layers (Delta and
+  the other extensions stay). All pipeline SQL is parsed with that chain, including
+  `spark.sql` relations in Python flows and the engine's own SQL. The session you query
+  is unchanged.
+- **Schemas.** Fabric resolves logical schemas such as `dbo` through encoded namespaces.
+  The clone's parser encodes every schema-qualified name the way Fabric's analyzer does,
+  so pipeline datasets compare and register consistently. Event messages show the
+  logical names. Pipelines require a schema-enabled lakehouse.
+- **Refresh.** On current Fabric runtimes, the engine's
+  `TRUNCATE TABLE spark_catalog.schema.table` is mis-resolved. A cheap per-session probe
+  detects this, and while it is present the engine's statement is rewritten to the
+  equivalent two-part name. Refreshes then truncate in place, keeping the table identity
+  and Delta history. Once Fabric fixes the resolution, the probe reports no issue and
+  nothing is rewritten.
+
+### Errors, limits and lifetime
+
+- Event messages are Spark's. Errors keep only exception names and Spark conditions by
+  default. `pipeline_error_detail="full"` (or `--pipeline-error-detail full`) relays
+  Spark's full event and error messages. They can contain data values, file paths and
+  table contents, so enable it only for development.
+- A failed or rejected run leaves the session usable.
+- A session can start 32 runs, one at a time; a run occupies the session's execution
+  slot until it finishes.
+- Events are bounded (10,000 per run, 4 KB per message, 32 KB in full-detail mode).
+- Each event poll and start result fits `max_result_bytes`, which must be at least
+  16,384 with `allow_pipelines=True`. An event message or full error detail that would
+  not fit after JSON escaping is shortened rather than failing the session.
+
+### Fabric streaming tables (opt-in)
+
+Fabric's own streaming tables are disabled by default
+(`allow_fabric_streaming_tables=False`). With the opt-in, `spark.sql` runs them
+outside pipelines through Fabric's parser, alongside materialized lake views:
+
+```python
+spark = FabricSparkSession(
+    workspace_id="<workspace-id>",
+    lakehouse_id="<lakehouse-id>",
+    authentication="azure-cli",
+    allow_fabric_streaming_tables=True,
+)
+```
+
+```sql
+CREATE [OR REPLACE] STREAMING TABLE [IF NOT EXISTS] name [(column type, ...)]
+  [TBLPROPERTIES ('refresh_mode' = 'APPEND_ONLY', ...)]
+  AS SELECT ... FROM STREAM KAFKA_ENDPOINT OPTIONS (
+    'connectionId' = '<fabric-connection-uuid>', 'subscribe' = '<topic>', 'format' = 'json'
+  ) [WHERE ...];
+REFRESH STREAMING TABLE name;
+```
+
+- Fabric defines the semantics and validates the options and properties. Kafka
+  credentials come from the Fabric connection named by `connectionId`; inline
+  credential options are rejected. Fabric accepts a Kafka connection (Confluent Cloud
+  type, server `host:port`) with Basic credentials that allows use from code; an
+  Eventstream custom endpoint's Kafka endpoint works with the `$ConnectionString`
+  user name and its connection string.
+- The connector validates the statement structure. OPTIONS values never appear in its
+  errors. In any logged text that mentions Kafka, the opt-in adapter log redacts
+  everything from the first `OPTIONS` to the end, whatever comments, hints, quoting or
+  spacing follow it. When Fabric rejects a streaming-table operation, the connector's
+  error keeps Fabric's `MLV_STREAMING_*` condition and nothing else from its message.
+- The connector runs `CREATE` and `REFRESH`. Fabric has no `DROP` or `ALTER STREAMING
+  TABLE` form, and it rejects `DROP TABLE` and `DROP MATERIALIZED LAKE VIEW` for Kafka
+  streaming tables (`MLV_STREAMING_OPERATION_NOT_SUPPORTED`). To remove one, delete its
+  `Tables/<schema>/<name>` folder in OneLake, for example with
+  `notebookutils.fs.rm(path, True)` in a notebook; the lakehouse catalog follows.
+- Without the opt-in, every streaming-table statement is rejected locally, as it was
+  before this feature. SQL pass-through never runs streaming-table statements.
+- Inside pipeline `.sql` files, `CREATE STREAMING TABLE` is always the SDP statement,
+  whatever this option says. With `allow_pipelines=True`, `spark.sql()` still rejects
+  the SDP form (`CREATE STREAMING TABLE t AS SELECT ... FROM STREAM(src)`) as
+  pipeline-only.
+
+> **Current Fabric limitation:** on Fabric Runtime 2.0, Livy sessions, and so this
+> connector, cannot resolve the Kafka connection. `CREATE` and `REFRESH` fail with
+> `MLV_STREAMING_INVALID_CONNECTION` even for a connection that works from a Fabric
+> notebook. A failed `CREATE` still leaves a draft table of that name; remove it as
+> described above. Until Fabric lifts this, create and refresh these tables from a
+> notebook; the connector reads them like any other table.
+
+> **Warning:** `CREATE STREAMING TABLE` and `REFRESH STREAMING TABLE` start
+> Fabric-managed ingestion that outlives the session and `close()`. With the default
+> `sync_mode`, Fabric ingests when the table is created or refreshed; `'sync_mode' =
+> 'CONTINUOUS'` keeps a job running and consuming capacity until the table is removed.
+> `allow_streaming` does not cover them: it governs finite Structured Streaming queries
+> that the session owns and stops.

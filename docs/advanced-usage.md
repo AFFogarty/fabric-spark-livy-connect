@@ -2,7 +2,7 @@
 
 [Back to the quick start](../README.md)
 
-## FMLV and streaming entry points
+## FMLV, streaming and SDP entry points
 
 [Fabric materialized lake view SQL (FMLV)](api-guide.md#fabric-materialized-lake-views)
 supports create, refresh, inspect, rename and drop on a schema-enabled lakehouse.
@@ -14,6 +14,20 @@ is a separate, disabled-by-default opt-in for dedicated classic sessions. See
 the [runnable FMLV and streaming examples](examples.md) for generated-data checks,
 explicit billable authorization and scoped cleanup. Batch checkpoint settings
 below do not configure a streaming writer's `checkpointLocation`.
+
+[Spark Declarative Pipelines](api-guide.md#spark-declarative-pipelines-opt-in)
+uses a third path: `allow_pipelines=True` compiles SQL/Python definitions locally
+and invokes Fabric's Spark 4.1 engine in-process on a dedicated driver session.
+Use its installed `spark-pipelines` CLI or borrowed-session `run_pipeline` helper;
+no hosted Connect server is deployed. HC, reattachment and detached runs are not
+supported; writes stay in the same lakehouse and storage must be remote.
+
+[Fabric Kafka streaming tables](api-guide.md#fabric-streaming-tables-opt-in)
+are yet another, experimental SQL gate (`allow_fabric_streaming_tables=True`),
+not SDP or `allow_streaming`. Livy connection resolution remains service-blocked;
+no inline credentials, arbitrary Kafka source, automatic replay or destructive
+OneLake table cleanup is provided. New dev8 SDP examples are offline-tested only;
+historical live results do not qualify this new path.
 
 The December 11 repeat exercised compatible state, ML and Python workloads on
 both backends. These are scoped live results, not universal runtime or provider

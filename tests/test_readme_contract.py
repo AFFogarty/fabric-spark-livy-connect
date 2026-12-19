@@ -67,7 +67,8 @@ DEFAULTS = {
     "authentication": "azure-cli", "debugger_safe": None,
     "allow_python_udfs": False, "max_python_udf_bytes": 262_144,
     "allow_streaming": False,
-    "sql_passthrough": False,
+    "sql_passthrough": False, "allow_pipelines": False,
+    "pipeline_error_detail": "sanitized", "allow_fabric_streaming_tables": False,
     "checkpoint_storage_root": None, "max_remote_objects": 128,
     "max_remote_plan_bytes": 1_048_576,
 }
@@ -492,9 +493,11 @@ def test_presentation_sources_describe_the_qualified_sdk_handoff(name: str) -> N
     text = (PRESENTATION / name).read_text(encoding="utf-8")
     assert "specs/" not in text
     for expected in (
-        "Microsoft Fabric Livy SDK", "dist/SHA256SUMS", "4,551", "2,078",
+        "Microsoft Fabric Livy SDK", "dist/SHA256SUMS", "Historical dev7",
         "Fabric materialized lake views", "FMLV", "allow_streaming=True",
-        "checkpointLocation", "availableNow", "December 17, 2026",
+        "checkpointLocation", "availableNow", "allow_pipelines=True",
+        "allow_fabric_streaming_tables", "MLV_STREAMING_INVALID_CONNECTION",
+        "No new dev8 live tests were run",
     ):
         assert expected in text
     assert "results remain unverified" not in text
@@ -522,7 +525,7 @@ def test_powerpoint_keeps_accessible_titles_decorations_and_sdk_notes() -> None:
             name for name in archive.namelist()
             if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)
         ]
-        assert len(slides) == 11
+        assert len(slides) == 13
         visible = []
         for index in range(1, len(slides) + 1):
             root = ElementTree.fromstring(archive.read(f"ppt/slides/slide{index}.xml"))
@@ -540,12 +543,32 @@ def test_powerpoint_keeps_accessible_titles_decorations_and_sdk_notes() -> None:
                 archive.read(f"ppt/notesSlides/notesSlide{index}.xml")
             )
             text = "\n".join(node.text or "" for node in notes.findall(".//a:t", ns))
-            assert "Capability refresh, December 17, 2026" in text
+            assert "Historical dev7 installed-wheel live evidence" in text
+            assert "No new dev8 live tests were run" in text
             assert "dist/SHA256SUMS" in text
             assert "specs/" not in text
         audience_text = "\n".join(visible)
-        for expected in ("FMLV", "allow_streaming=True", "checkpointLocation", "availableNow"):
+        for expected in (
+            "FMLV", "allow_streaming=True", "checkpointLocation", "availableNow",
+            "allow_pipelines=True", "allow_fabric_streaming_tables",
+            "MLV_STREAMING_INVALID_CONNECTION", "not live-qualified",
+        ):
             assert expected in audience_text
+
+
+@pytest.mark.parametrize("relative", [
+    "README.md", "RELEASE.md", "docs/api-guide.md", "docs/installation.md",
+    "docs/advanced-usage.md", "docs/sessions.md", "docs/examples.md",
+    "docs/development.md", "docs/agent-setup.md", "docs/troubleshooting.md",
+    "examples/sdp_pipeline/README.md",
+])
+def test_sdp_documentation_preserves_prerequisites_and_validation_scope(relative: str) -> None:
+    text = (ROOT / relative).read_text(encoding="utf-8")
+    assert "SDP" in text or "Spark Declarative Pipelines" in text
+    if relative not in {"docs/sessions.md", "docs/troubleshooting.md"}:
+        assert "live" in text.lower()
+    if relative not in {"README.md", "docs/troubleshooting.md", "docs/development.md"}:
+        assert "dedicated" in text.lower()
 
 
 def test_readme_introduction_links_the_public_presentation_and_pdf() -> None:

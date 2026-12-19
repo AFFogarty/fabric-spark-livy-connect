@@ -108,6 +108,47 @@ def test_potential_side_effects_remain_fatal_with_safe_diagnostics(setup: Any, m
         assert "Data may have changed" in str(caught.value)
 
 
+@pytest.mark.parametrize("name", ["QueryExecutionException", "AnalysisException"])
+@pytest.mark.parametrize(("condition", "hint"), [
+    ("MLV_STREAMING_INVALID_CONNECTION", "Kafka connection named by connectionId"),
+    ("MLV_STREAMING_TABLE_ALREADY_EXISTS", "IF NOT EXISTS"),
+    ("MLV_STREAMING_OPERATION_NOT_SUPPORTED", "not support this operation"),
+    ("MLV_STREAMING_BOOTSTRAP_NO_DATA", None),
+])
+def test_fabric_streaming_condition_is_kept_and_the_write_stays_fatal(
+    setup: Any, name: str, condition: str, hint: str | None,
+) -> None:
+    ready(setup, Response({"state": "available", "output": {
+        "status": "error", "ename": name,
+        "evalue": f"[{condition}] {SECRET} failureType: UserError", "traceback": [SECRET],
+    }}))
+    with pytest.raises(FabricLivyError, match=rf"\[{condition}\]") as caught:
+        setup.client.execute_write(CompiledWrite(("spark.write_once()",)))
+    assert_redacted(caught.value)
+    assert "Data may have changed" in str(caught.value)
+    assert (hint in str(caught.value)) if hint else "connectionId" not in str(caught.value)
+    assert setup.client._failed
+
+
+@pytest.mark.parametrize("output", [
+    {"ename": "QueryExecutionException",
+     "evalue": f"{SECRET} [MLV_STREAMING_INVALID_CONNECTION]"},
+    {"ename": "PythonException", "evalue": f"[MLV_STREAMING_INVALID_CONNECTION] {SECRET}"},
+    {"ename": "QueryExecutionException", "evalue": f"[MLV_STREAMING_{SECRET}] bad"},
+    {"ename": "QueryExecutionException", "evalue": f"[MLV_OTHER_CONDITION] {SECRET}"},
+    {"ename": "QueryExecutionException", "evalue": "[MLV_STREAMING_" + "A" * 65 + "] x"},
+])
+def test_spoofed_or_unlisted_streaming_conditions_stay_redacted(
+    setup: Any, output: dict[str, Any],
+) -> None:
+    ready(setup, Response({"state": "available", "output": {"status": "error", **output}}))
+    with pytest.raises(FabricLivyError) as caught:
+        show(setup)
+    assert_redacted(caught.value)
+    assert "streaming table operation" not in str(caught.value)
+    assert setup.client._failed
+
+
 def test_failed_health_check_prevents_new_statement(setup: Any) -> None:
     ready(setup, missing_table(), Response({"state": "dead"}))
     with pytest.raises(FabricLivyError):

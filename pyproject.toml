@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fabric-spark-livy-connect"
-version = "1.0.1.dev7"
-description = "A client-side Spark Connect batch analytics and writes adapter for Microsoft Fabric Livy"
+version = "1.0.1.dev8"
+description = "Spark Connect analytics, streaming and declarative pipelines over Microsoft Fabric Livy"
 dynamic = ["readme"]
 requires-python = ">=3.11"
 license = "MIT"
@@ -30,6 +30,9 @@ dependencies = [
     "sqlglot>=27,<28",
     "python-dotenv>=1.1,<2",
 ]
+
+[project.scripts]
+spark-pipelines = "fabric.spark.livy.connect.pipeline_cli:main"
 
 [project.urls]
 Documentation = "https://github.com/arshadali-dev/fabric-spark-livy-connect#readme"

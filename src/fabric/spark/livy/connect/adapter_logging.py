@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -26,6 +27,110 @@ else:
 _WRITE_LOCK = threading.Lock()
 _LOCK_TIMEOUT_SECONDS = 10.0
 _MODULE_DIRECTORY = Path(__file__).parent
+_KAFKA = re.compile(r"kafka", re.IGNORECASE)
+_OPTIONS = re.compile(r"options", re.IGNORECASE)
+_SENSITIVE = re.compile(
+    r"sasl|jaas|passw(?:or)?d|secret|token|credential|key|keystore|truststore|certificate|cert",
+    re.IGNORECASE,
+)
+# A sensitive key embedded in a literal, e.g. JAAS `password="..."` or `sasl.x=...`.
+_EMBEDDED = re.compile(
+    r"(?:sasl|jaas|passw(?:or)?d|secret|token|credential|keystore|truststore|certificate)"
+    r"[\w.\-]*\s*[=:]",
+    re.IGNORECASE,
+)
+_PEM = "-----BEGIN"
+_TOKEN = re.compile(
+    r"""(?P<comment>/\*.*?(?:\*/|\Z)|--[^\n]*)
+      | (?P<string>[rRbBuUfF]{0,2}(?:'(?:[^'\\]|\\.|'')*(?:'|\Z)|"(?:[^"\\]|\\.|"")*(?:"|\Z)))
+      | (?P<quoted>`(?:[^`]|``)*(?:`|\Z))
+      | (?P<word>[A-Za-z_][\w.\-]*)
+      | (?P<number>[0-9][\w.]*)
+      | (?P<space>\s+)
+      | (?P<other>=>|.)""",
+    re.VERBOSE | re.DOTALL,
+)
+_SEPARATORS = frozenset({"=", "=>", ":", ","})
+_REDACTED = "[REDACTED]"
+
+
+def _redact_values(text: str) -> str:
+    """Blank values that follow a sensitive key, and literals that embed one."""
+    tokens = [(match.lastgroup, match.group()) for match in _TOKEN.finditer(text)]
+    output = [value for _, value in tokens]
+    significant = [index for index, (kind, _) in enumerate(tokens)
+                   if kind not in ("space", "comment")]
+    for position, index in enumerate(significant):
+        kind, value = tokens[index]
+        if kind == "string" and (_EMBEDDED.search(value) or _PEM in value):
+            output[index] = _REDACTED
+        if kind not in ("string", "quoted", "word") or not _SENSITIVE.search(value):
+            continue
+        cursor = position + 1
+        separated = cursor < len(significant) and tokens[significant[cursor]][1] in _SEPARATORS
+        cursor += separated
+        if cursor < len(significant) and tokens[significant[cursor]][0] == "number" and separated:
+            output[significant[cursor]] = _REDACTED
+        # Adjacent literals concatenate in Spark SQL, so blank the whole run.
+        while cursor < len(significant) and tokens[significant[cursor]][0] == "string":
+            output[significant[cursor]] = _REDACTED
+            cursor += 1
+    return "".join(output)
+
+
+def redact_sql(text: str) -> str:
+    """Redact credentials from logged SQL, generated code or plan strings.
+
+    Values that follow a key naming a SASL, JAAS, password, secret, token or credential
+    setting (quoted or bare, with or without ``=``/``:``, across comments) and literals
+    that embed such a key are blanked. Kafka options can hold credentials under any key,
+    so in text that mentions Kafka in any case everything from the first ``OPTIONS`` (in
+    any case and position, even inside a comment) to the end is redacted; no comment,
+    hint, quoting or spacing between ``OPTIONS`` and its list can expose a value.
+    """
+    if not isinstance(text, str):
+        return text
+    kafka = _KAFKA.search(text) is not None
+    text = _redact_values(text)
+    if kafka:
+        match = _OPTIONS.search(text)
+        if match is not None:
+            text = text[:match.end()] + " " + _REDACTED
+    return text
+
+
+def _mentions_kafka(value: dict[object, object], options: dict[object, object]) -> bool:
+    texts = [item for item in value.values() if isinstance(item, str)]
+    texts += [item for pair in options.items() for item in pair if isinstance(item, str)]
+    return any(_KAFKA.search(text) is not None for text in texts)
+
+
+def _redact(value: object) -> object:
+    """Redact one logged plan node (``MessageToDict`` output) or string.
+
+    A data source, read, write or stream start whose format or any string value
+    mentions Kafka has every ``options`` value blanked: Kafka keeps credentials (keystore
+    PEMs, truststore passwords, custom keys) under arbitrary option names.
+    """
+    if isinstance(value, str):
+        if value.lstrip().startswith(_PEM):
+            return _REDACTED
+        return redact_sql(value)
+    if isinstance(value, dict):
+        options = value.get("options")
+        kafka = isinstance(options, dict) and _mentions_kafka(value, options)
+        result: dict[object, object] = {}
+        for key, item in value.items():
+            if kafka and key == "options" and isinstance(item, dict):
+                result[key] = dict.fromkeys(item, _REDACTED)
+            elif isinstance(key, str) and _SENSITIVE.search(key):
+                result[key] = _REDACTED
+            else:
+                result[key] = _redact(item)
+        return result
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    return value
 
 
 def _try_lock(stream: BinaryIO) -> None:
@@ -114,14 +219,14 @@ class AdapterLog:
         if self._directory is not None:
             self._write(
                 "logical_plan",
-                {"plan": MessageToDict(plan, preserving_proto_field_name=True)},
+                {"plan": _redact(MessageToDict(plan, preserving_proto_field_name=True))},
             )
 
     def livy_code(self, code: str, sql: str | None = None) -> None:
         if self._directory is not None:
-            details: dict[str, object] = {"kind": "pyspark", "code": code}
+            details: dict[str, object] = {"kind": "pyspark", "code": redact_sql(code)}
             if sql is not None:
-                details["sql"] = sql
+                details["sql"] = redact_sql(sql)
             self._write("livy_statement_prepared", details)
 
     def session_reuse(self, action: str, session_id: str) -> None:

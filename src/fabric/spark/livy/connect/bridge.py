@@ -34,11 +34,13 @@ from fabric.spark.livy.connect.dataframe import (
     compile_dataframe,
     compile_python_udf_registration,
     contains_streaming_read,
+    validate_datatype,
 )
 from fabric.spark.livy.connect.errors import (
     FabricAuthenticationError,
     FabricPythonError,
     FabricReattachError,
+    FabricRemoteError,
     FabricResultError,
     FabricSparkError,
     FabricStreamingQueryError,
@@ -50,6 +52,15 @@ from fabric.spark.livy.connect.lifecycle import compile_lifecycle_sql, compile_v
 from fabric.spark.livy.connect.materialized_views import compile_materialized_view_sql
 from fabric.spark.livy.connect.ml import MlHelper, compile_ml_helper, ml_helper_result
 from fabric.spark.livy.connect.passthrough import compile_passthrough_sql
+from fabric.spark.livy.connect.pipelines import (
+    CompiledPipelineRun,
+    PipelineControl,
+    PipelineGraphs,
+    event_message,
+    has_analysis_context,
+    pipeline_only_statement,
+    validate_pipeline_query,
+)
 from fabric.spark.livy.connect.query import (
     is_sql_write_candidate,
     query_from_relation,
@@ -76,6 +87,11 @@ from fabric.spark.livy.connect.streaming import (
     compile_manager_command,
     compile_query_command,
     compile_stream_start,
+)
+from fabric.spark.livy.connect.streaming_tables import (
+    compile_streaming_table_sql,
+    is_streaming_table_sql,
+    is_streaming_table_statement,
 )
 from fabric.spark.livy.connect.writes import CompiledWrite, compile_write, validate_sql_write
 
@@ -148,6 +164,10 @@ class PreviewBackend(Protocol):
 
     def stream_command(self, command: StreamCommand) -> dict[str, Any]: ...
 
+    def start_pipeline(self, plan: CompiledPipelineRun) -> dict[str, Any]: ...
+
+    def pipeline_command(self, command: PipelineControl) -> dict[str, Any]: ...
+
     def close(self) -> None: ...
 
 
@@ -156,6 +176,30 @@ _STREAMING_COMMANDS = frozenset({
     "streaming_query_manager_command", "streaming_query_listener_bus_command",
 })
 _STREAMING_ANALYSIS = frozenset({"schema", "explain", "tree_string", "is_streaming"})
+# Client-side-only settings that the bridge already honors (it never returns server
+# stack traces); pyspark.pipelines.cli sets one silently while creating its session.
+_CLIENT_ONLY_CONFIG_KEYS = frozenset({"spark.sql.connect.serverStacktrace.enabled"})
+_PIPELINE_ONLY_SQL = (
+    "CREATE MATERIALIZED VIEW, CREATE STREAMING TABLE and CREATE FLOW define Spark "
+    "Declarative Pipeline datasets and run only inside a pipeline (allow_pipelines=True "
+    "with spark-pipelines or fabric.spark.livy.connect.pipeline_cli.run_pipeline). "
+    "Fabric materialized lake views use CREATE MATERIALIZED LAKE VIEW."
+)
+_PASSTHROUGH_STREAMING_TABLES = (
+    "SQL pass-through does not run streaming table statements; Fabric streaming tables "
+    "need allow_fabric_streaming_tables=True, and pipeline datasets run inside a pipeline."
+)
+# Commands a pyspark.pipelines definition may send; OSS blocks the rest while defining.
+_PIPELINE_DEFINITION_COMMANDS = frozenset({"pipeline_command", "sql_command", "register_function"})
+_PIPELINE_DEFINITION_ONLY = (
+    "Pipeline definitions are declarative: while pyspark.pipelines registers a graph, "
+    "spark.sql() accepts only read queries and other commands are rejected."
+)
+# Adaptive event relay: wait up to the slice for new events, then linger briefly so
+# bursts batch into one Livy statement; quiet runs long-poll on the driver.
+_PIPELINE_SLICE_MS = 5000
+_PIPELINE_LINGER_MS = (0, 100, 1000)
+_PIPELINE_DIAGNOSTICS = 32
 
 
 @dataclass
@@ -167,6 +211,9 @@ class _Operation:
     status: grpc.Status | None = None
     released: bool = False
     released_until: str = ""
+    # Responses removed from the front by release_until; streams keep absolute positions.
+    trimmed: int = 0
+    interrupted: bool = False
 
 
 def _streaming_status(error: FabricStreamingQueryError) -> grpc.Status:
@@ -200,6 +247,15 @@ def _failure(error: FabricSparkError) -> tuple[grpc.StatusCode, str]:
     return grpc.StatusCode.INTERNAL, str(error)
 
 
+def _resolved(target: Any, name: tuple[str, ...]) -> None:
+    """Report a pipeline definition's name as written (Fabric encodes it on the driver)."""
+    target.table_name = name[-1]
+    if len(name) == 3:
+        target.catalog_name = name[0]
+    if len(name) >= 2:
+        target.namespace.append(name[-2])
+
+
 class _Service(rpc.SparkConnectServiceServicer):
     def __init__(
         self, backend: PreviewBackend, config: FabricConfig, token: str,
@@ -219,6 +275,8 @@ class _Service(rpc.SparkConnectServiceServicer):
         self.remote = RemoteState(config.max_remote_objects, config.max_remote_plan_bytes)
         self.registered_python_udfs: set[str] = set()
         self.streams: dict[tuple[str, str], str | None] = {}
+        self.pipelines = PipelineGraphs()
+        self.pipeline_diagnostics: list[dict[str, Any]] = []
 
     def install(self, snapshot: ReattachSnapshot) -> None:
         """Adopt verified reattach state; restored objects count against the cap."""
@@ -304,7 +362,10 @@ class _Service(rpc.SparkConnectServiceServicer):
     def _execute(
         self, request: pb.ExecutePlanRequest,
         interrupted: Callable[[], bool] = lambda: False,
+        publish: Callable[[tuple[pb.ExecutePlanResponse, ...]], None] | None = None,
     ) -> tuple[pb.ExecutePlanResponse, ...]:
+        published: list[pb.ExecutePlanResponse] = []
+        emit = publish if publish is not None else published.extend
         response = self._response(request.operation_id)
         obj: RemoteObject | None
         kind = request.plan.WhichOneof("op_type")
@@ -319,6 +380,9 @@ class _Service(rpc.SparkConnectServiceServicer):
         command_kind = (
             request.plan.command.WhichOneof("command_type") if kind == "command" else None
         )
+        definition = self.config.allow_pipelines and has_analysis_context(request.user_context)
+        if definition and kind == "command" and command_kind not in _PIPELINE_DEFINITION_COMMANDS:
+            raise UnsupportedOperationError(_PIPELINE_DEFINITION_ONLY)
         if command_kind in {"checkpoint_command", "remove_cached_remote_relation_command"}:
             validate_protocol(request)
         if command_kind == "register_function":
@@ -385,6 +449,8 @@ class _Service(rpc.SparkConnectServiceServicer):
             self.backend.remote_state("remove", obj, blocking=True)
             self.remote.objects.pop(obj.handle)
             self.remote.pending.discard(obj.handle)
+        elif command_kind == "sql_command" and definition:
+            self._pipeline_sql(request.plan.command.sql_command, response)
         elif command_kind == "sql_command":
             command = request.plan.command.sql_command
             if not command.HasField("input") or any(
@@ -412,11 +478,19 @@ class _Service(rpc.SparkConnectServiceServicer):
                     # the sql_passthrough opt-in, MLV statements the grammar rejects
                     # fall back too; otherwise every rejection here is final.
                     try:
+                        if (
+                            self.config.allow_pipelines and pipeline_only_statement(query)
+                            and not is_streaming_table_sql(query)
+                        ):
+                            raise UnsupportedOperationError(_PIPELINE_ONLY_SQL)
                         lifecycle = compile_lifecycle_sql(query)
                         journal = "write"
                         if lifecycle is None:
                             lifecycle = compile_materialized_view_sql(query)
                             journal = "mlv"
+                        if lifecycle is None and self.config.allow_fabric_streaming_tables:
+                            lifecycle = compile_streaming_table_sql(query)
+                            journal = "write"
                         if lifecycle is not None:
                             plan = CatalogPlan(
                                 lifecycle.statements, lifecycle.result,
@@ -428,9 +502,16 @@ class _Service(rpc.SparkConnectServiceServicer):
                             validate_sql_write(query)
                             write_query = query
                     except UnsupportedOperationError:
-                        if not self.config.sql_passthrough:
+                        if not self.config.sql_passthrough or (
+                            self.config.allow_fabric_streaming_tables
+                            and is_streaming_table_sql(query)
+                        ):
                             raise
                         plan = compile_passthrough_sql(query)
+                        # Fabric streaming tables start Fabric-managed jobs: only the
+                        # validated grammar behind allow_fabric_streaming_tables runs them.
+                        if is_streaming_table_statement(query):
+                            raise UnsupportedOperationError(_PASSTHROUGH_STREAMING_TABLES) from None
                     if write_query is not None:
                         result = self.backend.execute_sql_write(write_query)
                     else:
@@ -448,6 +529,8 @@ class _Service(rpc.SparkConnectServiceServicer):
                 response.sql_command_result.relation.CopyFrom(command.input)
         elif command_kind in _STREAMING_COMMANDS:
             self._streaming(request.plan.command, response, interrupted)
+        elif command_kind == "pipeline_command":
+            self._pipeline(request.plan.command, response, emit, interrupted, request.operation_id)
         elif kind == "command":
             command = type(request.plan.command)()
             command.CopyFrom(request.plan.command)
@@ -548,7 +631,178 @@ class _Service(rpc.SparkConnectServiceServicer):
             )
         complete = self._response(request.operation_id)
         complete.result_complete.SetInParent()
-        return response, complete
+        return (*published, response, complete)
+
+    def _pipeline(
+        self, command: Command, response: pb.ExecutePlanResponse,
+        publish: Callable[[tuple[pb.ExecutePlanResponse, ...]], None],
+        interrupted: Callable[[], bool], operation_id: str,
+    ) -> None:
+        if self.config.high_concurrency:
+            raise UnsupportedOperationError(
+                "Spark Declarative Pipelines are unsupported in high-concurrency (HC) sessions: "
+                "a pipeline run would outlive or affect other clients."
+            )
+        if not self.config.allow_pipelines:
+            raise UnsupportedOperationError(
+                "Spark Declarative Pipelines require allow_pipelines=True on a dedicated session."
+            )
+        pipeline = command.pipeline_command
+        kind = pipeline.WhichOneof("command_type")
+        result = response.pipeline_command_result
+        if kind == "create_dataflow_graph":
+            graph_id = self.pipelines.create(pipeline.create_dataflow_graph)
+            result.create_dataflow_graph_result.dataflow_graph_id = graph_id
+        elif kind == "define_sql_graph_elements":
+            self.pipelines.define_sql(pipeline.define_sql_graph_elements)
+            result.SetInParent()
+        elif kind == "drop_dataflow_graph":
+            self.pipelines.drop(pipeline.drop_dataflow_graph)
+            result.SetInParent()
+        elif kind == "define_output":
+            name = self.pipelines.define_output(pipeline.define_output, validate_datatype)
+            _resolved(result.define_output_result.resolved_identifier, name)
+        elif kind == "define_flow":
+            name = self.pipelines.define_flow(pipeline.define_flow, self._pipeline_relation)
+            _resolved(result.define_flow_result.resolved_identifier, name)
+        elif kind == "start_run":
+            plan = self.pipelines.compile_start(
+                pipeline.start_run, default_schema=self.default_schema,
+                error_detail=self.config.pipeline_error_detail,
+            )
+            started = self.backend.start_pipeline(plan)
+            diagnostics = {key: started[key] for key in ("run", "parsers", "truncate", "timings")}
+            self.pipeline_diagnostics = [
+                *self.pipeline_diagnostics[-(_PIPELINE_DIAGNOSTICS - 1):], diagnostics,
+            ]
+            self._pipeline_events(
+                started["run"], publish, interrupted, operation_id, diagnostics,
+            )
+            result.SetInParent()
+        else:
+            raise UnsupportedOperationError(f"The pipeline command {kind} is not supported.")
+
+    def _pipeline_sql(self, command: Any, response: pb.ExecutePlanResponse) -> None:
+        """``spark.sql`` while pyspark.pipelines defines a graph: lazy, read-only."""
+        if not command.HasField("input") or any(
+            field.name != "input" and bool(value) for field, value in command.ListFields()
+        ) or command.input.WhichOneof("rel_type") != "sql" or any(
+            field.name != "query" for field, _ in command.input.sql.ListFields()
+        ):
+            raise UnsupportedOperationError("Only non-parameterized SQL is supported.")
+        query = command.input.sql.query
+        try:
+            validate_read_query(query)
+        except UnsupportedOperationError:
+            try:
+                validate_pipeline_query(query)
+            except UnsupportedOperationError as error:
+                raise UnsupportedOperationError(
+                    f"{_PIPELINE_DEFINITION_ONLY} {error}"
+                ) from None
+        response.sql_command_result.relation.CopyFrom(command.input)
+
+    def _pipeline_relation(self, relation: Relation) -> None:
+        """Validate a flow's query with the connector's allowlists (pipeline mode)."""
+        compile_dataframe(
+            relation, max_local_rows=self.config.max_local_rows,
+            max_local_bytes=self.config.max_local_bytes, remote_relations={},
+            allow_python_udfs=self.config.allow_python_udfs,
+            max_python_udf_bytes=self.config.max_python_udf_bytes,
+            registered_python_udfs=frozenset(self.registered_python_udfs),
+            allow_streaming_reads=True, pipeline=True,
+        )
+
+    def _pipeline_events(
+        self, run: str, publish: Callable[[tuple[pb.ExecutePlanResponse, ...]], None],
+        interrupted: Callable[[], bool], operation_id: str, diagnostics: dict[str, Any],
+    ) -> None:
+        """Relay events until the run terminates; an interrupt stops it on the driver."""
+        slice_ms = max(1, min(_PIPELINE_SLICE_MS, int(self.config.execution_timeout * 500)))
+        linger = _PIPELINE_LINGER_MS[1]
+        cursor = polls = 0
+        failure: dict[str, Any] | None = None
+        flow_failure: dict[str, Any] | None = None
+        while True:
+            if interrupted():
+                self._stop_pipeline(run, slice_ms)
+            data = self.backend.pipeline_command(
+                PipelineControl("poll", run, cursor, slice_ms, linger),
+            )
+            polls += 1
+            cursor = data["next"]
+            count = len(data["events"])
+            # Drain fast when a full budget arrived, batch steady trickles, reset when idle.
+            linger = (
+                _PIPELINE_LINGER_MS[0] if count >= 64
+                else min(_PIPELINE_LINGER_MS[2], linger * 2) if count
+                else _PIPELINE_LINGER_MS[1]
+            )
+            batch = []
+            for item in data["events"]:
+                if item["kind"] == "RunProgress" and item["state"] in {"FAILED", "CANCELED"}:
+                    # Surfaced once as the StartRun error, as Spark Connect does.
+                    failure = item
+                    continue
+                if (
+                    flow_failure is None and item["kind"] == "FlowProgress"
+                    and item["state"] == "FAILED" and item["condition"]
+                ):
+                    flow_failure = item
+                event = self._response(operation_id)
+                details = event.pipeline_event_result.event
+                details.timestamp.seconds = item["seconds"]
+                details.timestamp.nanos = item["nanos"]
+                details.message = event_message(item)
+                batch.append(event)
+            if data["done"] and data["dropped"]:
+                event = self._response(operation_id)
+                event.pipeline_event_result.event.message = (
+                    f"{data['dropped']} pipeline progress events exceeded the event limit "
+                    "and were not relayed."
+                )
+                batch.append(event)
+            if batch:
+                publish(tuple(batch))
+            if data["done"]:
+                diagnostics.update(polls=polls, truncations=data["truncations"])
+                if data["state"] == "COMPLETED":
+                    return
+                if data["state"] == "CANCELED":
+                    raise FabricRemoteError("The pipeline run was canceled.")
+                # A resolution failure carries its condition on the first failed flow.
+                conditions = (
+                    (data["condition"], data["cause"]) if data["condition"] or flow_failure is None
+                    else (flow_failure["condition"], flow_failure["cause"])
+                )
+                detail = event_message({
+                    "message": "", "error": failure["error"] if failure is not None else None,
+                    "condition": conditions[0], "cause": conditions[1],
+                })
+                full = data["detail"] or (failure["message"] if failure is not None else "")
+                raise FabricRemoteError(
+                    f"The pipeline run failed{detail}. Check the pipeline events above"
+                    + (
+                        f".\n{full}" if self.config.pipeline_error_detail == "full" and full
+                        else "; see the Fabric Spark driver logs for full diagnostics, or set "
+                        "pipeline_error_detail='full'."
+                    )
+                )
+            if interrupted():
+                self._stop_pipeline(run, slice_ms)
+
+    def _stop_pipeline(self, run: str, slice_ms: int) -> None:
+        try:
+            stopped = self.backend.pipeline_command(
+                PipelineControl("stop", run, 0, max(slice_ms, 30_000)),
+            )["stopped"]
+        except FabricSparkError:
+            stopped = False
+        raise FabricSparkError(
+            "The pipeline run was interrupted and "
+            + ("stopped on the Fabric driver." if stopped
+               else "asked to stop, but the stop was not confirmed; it may still be running.")
+        )
 
     def _streaming(
         self, command: Command, response: pb.ExecutePlanResponse,
@@ -676,26 +930,52 @@ class _Service(rpc.SparkConnectServiceServicer):
     def _stream(
         self, operation: _Operation, context: grpc.ServicerContext, last_response_id: str = ""
     ) -> Iterator[pb.ExecutePlanResponse]:
-        while not operation.ready.wait(0.1):
+        """Yield retained responses; published pipeline events stream before completion.
+
+        Only pipeline runs publish before ``ready``. Every other operation still yields
+        nothing until it completes, and a failed operation aborts after any events.
+        Positions are absolute (trimmed + index), so a concurrent release_until that drops
+        acknowledged responses never shifts what this stream yields next.
+        """
+        position: int | None = None
+        while True:
+            ready = operation.ready.wait(0.1)
+            with self.lock:
+                if operation.released:
+                    context.abort(grpc.StatusCode.NOT_FOUND, "The retained result was released.")
+                responses = operation.responses
+                trimmed = operation.trimmed
+                status, error = operation.status, operation.error
+                released_until = operation.released_until
+            if position is None:
+                if not last_response_id or last_response_id == released_until:
+                    position = trimmed
+                else:
+                    for offset, response in enumerate(responses):
+                        if response.response_id == last_response_id:
+                            position = trimmed + offset + 1
+                            break
+                    else:
+                        if not ready:
+                            if not context.is_active():
+                                return
+                            continue
+                        context.abort(
+                            grpc.StatusCode.NOT_FOUND, "The response position is not retained.",
+                        )
+                assert position is not None
+            start = max(0, position - trimmed)
+            if start < len(responses):
+                yield from responses[start:]
+                position = trimmed + len(responses)
+            if ready:
+                if status is not None:
+                    context.abort_with_status(status)
+                if error is not None:
+                    context.abort(*error)
+                return
             if not context.is_active():
                 return
-        with self.lock:
-            if operation.released:
-                context.abort(grpc.StatusCode.NOT_FOUND, "The retained result was released.")
-            if operation.status is not None:
-                context.abort_with_status(operation.status)
-            if operation.error is not None:
-                context.abort(*operation.error)
-            responses = operation.responses
-        start = 0
-        if last_response_id and last_response_id != operation.released_until:
-            for index, response in enumerate(responses):
-                if response.response_id == last_response_id:
-                    start = index + 1
-                    break
-            else:
-                context.abort(grpc.StatusCode.NOT_FOUND, "The response position is not retained.")
-        yield from responses[start:]
 
     def ExecutePlan(
         self, request: pb.ExecutePlanRequest, context: grpc.ServicerContext
@@ -753,37 +1033,65 @@ class _Service(rpc.SparkConnectServiceServicer):
                 )
                 operation.ready.set()
             else:
-                try:
-                    if self.released:
-                        raise UnsupportedOperationError("The session is closed.")
-                    with self.adapter_log.operation(request.session_id, request.operation_id):
-                        self.adapter_log.logical_plan(request.plan)
-                        current: _Operation = operation
-                        responses = self._execute(
-                            request,
-                            lambda: self.released or current.released or not context.is_active(),
-                        )
-                    with self.lock:
-                        if not operation.released:
-                            operation.responses = responses
-                except FabricStreamingQueryError as error:
-                    operation.error = _failure(error)
-                    operation.status = _streaming_status(error)
-                except FabricSparkError as error:
-                    operation.error = _failure(error)
-                except Exception:
-                    operation.error = (
-                        grpc.StatusCode.INTERNAL,
-                        "Local execution failed; the operation will not be repeated.",
-                    )
-                finally:
-                    if not operation.responses and operation.error is None:
-                        operation.error = (
+                current: _Operation = operation
+
+                def run() -> None:
+                    try:
+                        if self.released:
+                            raise UnsupportedOperationError("The session is closed.")
+                        with self.adapter_log.operation(request.session_id, request.operation_id):
+                            self.adapter_log.logical_plan(request.plan)
+
+                            def publish(items: tuple[pb.ExecutePlanResponse, ...]) -> None:
+                                # Pipeline events stream before completion; see _stream.
+                                with self.lock:
+                                    if not current.released:
+                                        current.responses = (*current.responses, *items)
+
+                            responses = self._execute(
+                                request,
+                                lambda: (
+                                    self.released or current.released or current.interrupted
+                                    or not context.is_active()
+                                ),
+                                publish,
+                            )
+                        with self.lock:
+                            if not current.released:
+                                current.responses = (*current.responses, *responses)
+                    except FabricStreamingQueryError as error:
+                        current.error = _failure(error)
+                        current.status = _streaming_status(error)
+                    except FabricSparkError as error:
+                        current.error = _failure(error)
+                    except Exception:
+                        current.error = (
                             grpc.StatusCode.INTERNAL,
                             "Local execution failed; the operation will not be repeated.",
                         )
-                    operation.ready.set()
-                    self.execution_lock.release()
+                    finally:
+                        if not current.responses and current.error is None:
+                            current.error = (
+                                grpc.StatusCode.INTERNAL,
+                                "Local execution failed; the operation will not be repeated.",
+                            )
+                        # Release first: a client that saw completion may start at once.
+                        self.execution_lock.release()
+                        current.ready.set()
+
+                if (
+                    request.plan.WhichOneof("op_type") == "command"
+                    and request.plan.command.WhichOneof("command_type") == "pipeline_command"
+                    and request.plan.command.pipeline_command.WhichOneof("command_type")
+                    == "start_run"
+                ):
+                    # A pipeline run relays its events while it executes; every other
+                    # operation completes before its responses are streamed.
+                    threading.Thread(
+                        target=run, name="fabric-connect-pipeline", daemon=True,
+                    ).start()
+                else:
+                    run()
         if finalizer:
             for response in self._stream(operation, context):
                 yield response
@@ -959,6 +1267,15 @@ class _Service(rpc.SparkConnectServiceServicer):
                 operation = getattr(request.operation, kind)
                 if kind == "set":
                     if operation.HasField("silent") and operation.silent:
+                        if self.config.allow_pipelines and operation.pairs and all(
+                            pair.key in _CLIENT_ONLY_CONFIG_KEYS and pair.HasField("value")
+                            and pair.value.lower() in {"true", "false"}
+                            for pair in operation.pairs
+                        ):
+                            return pb.ConfigResponse(
+                                session_id=request.session_id,
+                                server_side_session_id=self.server_session_id,
+                            )
                         raise UnsupportedOperationError(
                             "Silent configuration updates are unsupported."
                         )
@@ -1061,6 +1378,39 @@ class _Service(rpc.SparkConnectServiceServicer):
             return
         yield from self._stream(operation, context, request.last_response_id)
 
+    def Interrupt(
+        self, request: pb.InterruptRequest, context: grpc.ServicerContext
+    ) -> pb.InterruptResponse:
+        """Ask running operations to stop; waits (bounded) until they finish.
+
+        Pipeline runs and streaming waits observe the request and stop their remote work;
+        other operations complete normally. Operation tags are not tracked, so a tag
+        interrupt matches nothing.
+        """
+        self._check(context, request.session_id, request.client_observed_server_side_session_id)
+        kind = request.interrupt_type
+        with self.lock:
+            targets = [
+                (operation_id, operation) for operation_id, operation in self.operations.items()
+                if not operation.ready.is_set() and (
+                    kind == pb.InterruptRequest.INTERRUPT_TYPE_ALL
+                    or (
+                        kind == pb.InterruptRequest.INTERRUPT_TYPE_OPERATION_ID
+                        and request.operation_id == operation_id
+                    )
+                )
+            ]
+            for _, operation in targets:
+                operation.interrupted = True
+        deadline = time.monotonic() + max(1.0, min(self.config.execution_timeout, 120.0))
+        for _, operation in targets:
+            operation.ready.wait(max(0.0, deadline - time.monotonic()))
+        return pb.InterruptResponse(
+            session_id=request.session_id,
+            server_side_session_id=self.server_session_id,
+            interrupted_ids=[operation_id for operation_id, _ in targets],
+        )
+
     def ReleaseExecute(
         self, request: pb.ReleaseExecuteRequest, context: grpc.ServicerContext
     ) -> pb.ReleaseExecuteResponse:
@@ -1083,6 +1433,7 @@ class _Service(rpc.SparkConnectServiceServicer):
                         if response.response_id == response_id:
                             operation.responses = operation.responses[index + 1 :]
                             operation.released_until = response_id
+                            operation.trimmed += index + 1
                             break
         return pb.ReleaseExecuteResponse(
             session_id=request.session_id,

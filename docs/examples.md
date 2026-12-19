@@ -43,6 +43,34 @@ for the opt-in flag and cleanup responsibilities.
 | [materialized_lake_views.py](../examples/materialized_lake_views.py) | Create a grouped materialized lake view if absent, refresh it, and show its definition and rows; requires plain-identifier `--source`, `--view`, `--key` (quoted in SQL) and a schema-enabled lakehouse |
 | [materialized_lake_views_validation.py](../examples/materialized_lake_views_validation.py) | Self-contained generated-data MLV validation: initial aggregation, refresh after inserts, full refresh after an update, metadata and verified cleanup; requires `--allow-writes` |
 | [structured_streaming.py](../examples/structured_streaming.py) | Generated-data finite-trigger streaming: Delta table copy with incremental checkpoint restart, and explicit-schema Parquet input to a JSON path; requires `--allow-writes` |
+| [spark_declarative_pipelines.py](../examples/spark_declarative_pipelines.py) | Guarded UUID-named SQL/Python SDP project: materialized seed, streaming copy and Python aggregate; exact outputs and scoped cleanup; requires `--allow-writes` even for remote dry-run |
+| [sdp_pipeline](../examples/sdp_pipeline/README.md) | Companion `spark-pipeline.yml`, SQL/Python definitions and CLI/borrowed-session instructions; direct CLI uses fixed names and retains outputs |
+
+### Run the Spark Declarative Pipelines examples
+
+Use a dedicated schema-enabled lakehouse on a compatible runtime, Azure CLI
+sign-in and Fabric IDs in the root `.env`. With explicit authorization:
+
+```powershell
+.\.venv\Scripts\python.exe examples\spark_declarative_pipelines.py --help
+.\.venv\Scripts\python.exe examples\spark_declarative_pipelines.py --allow-writes --dry-run
+.\.venv\Scripts\python.exe examples\spark_declarative_pipelines.py --allow-writes
+.\.venv\Scripts\python.exe examples\spark_declarative_pipelines.py --allow-writes --livy-client custom
+```
+
+The runner copies the [companion project](../examples/sdp_pipeline/README.md) to
+a local temporary directory and UUID-prefixes its three `dbo` datasets and
+OneLake storage. It refuses existing resources, verifies two exact two-row tables
+and the Python aggregate `(2, 5)`, then closes the workload session before deleting
+only those resources. Unconfirmed close prevents checkpoint removal; cleanup
+errors propagate. `--help`/import are inert. **Dry-run is remote and billable.**
+
+SDP uses `allow_pipelines=True`, not `allow_streaming`, requires dedicated sessions
+and cannot reattach or use HC. The direct installed `spark-pipelines` CLI and
+borrowed-session API are documented in the companion README. Direct CLI commands
+have no example authorization guard and retain fixed-name outputs; use a
+disposable lakehouse and edit names first. The new examples have offline
+contracts only, **not live qualification**. They do not test Kafka ingestion.
 
 ### Run the finite-trigger streaming examples
 

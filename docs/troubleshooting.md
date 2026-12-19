@@ -90,6 +90,13 @@ last cleanup message explains why the workload failed.
   nonterminal/truncated errors, and uncertain outcomes. These failures still
   require closing the client. A session recovered from an analysis failure is
   deleted on close rather than published for warm reuse.
+- **Fabric streaming table fails with `MLV_STREAMING_INVALID_CONNECTION`:** on
+  Fabric Runtime 2.0, Livy sessions cannot resolve the Kafka connection, so `CREATE`
+  and `REFRESH STREAMING TABLE` fail even with a valid connection. The failure ends
+  the client, and a failed `CREATE` leaves a draft table that SQL cannot drop:
+  delete its `Tables/<schema>/<name>` folder in OneLake. Create and refresh these
+  tables from a Fabric notebook instead. See
+  [Fabric streaming tables](api-guide.md#fabric-streaming-tables-opt-in).
 - **Typed result exceeds `max_result_rows` or `max_result_bytes`:** a complete,
   recognized remote size-limit rejection from a read returns no partial result
   and leaves the same client usable. Request fewer rows/columns or a smaller
@@ -144,6 +151,15 @@ last cleanup message explains why the workload failed.
   polling can precede the first result. A `livy_statement_prepared` log event
   does not prove acceptance or completion. Check Fabric state and the complete
   traceback, not only the last cleanup message.
+- **SDP interrupted but driver stop not confirmed:** the error preserves the
+  underlying cancellation failure. The borrowed-session helper does not close
+  your session, and an interruption is not rollback. Close/reconcile the owning
+  session and inspect Fabric before retrying or deleting its storage. The CLI
+  reports a failure, not a successful stop, when cancellation cannot be confirmed.
+- **SDP `dry-run` starts Spark:** this is remote graph validation and consumes
+  capacity, not an offline syntax command. Use offline tests or `--help` without
+  authorization; obtain explicit approval for either run mode. SDP cannot use HC
+  or reattach, and its `allow_pipelines` flag does not enable Kafka SQL.
 
 Forced process/debugger termination does not guarantee cleanup or reuse.
 With an opt-in tracked mode it leaves an attachable record instead; see
@@ -209,7 +225,14 @@ trace or durable reuse journal; interpret them alongside successful context exit
 Retain the full application traceback when diagnosing failures.
 
 **Logs contain full queries, identifiers, literals, local-data payloads, and write
-options.** They do not redact these payloads. Authentication headers/credentials
+options.** They do not redact these payloads, apart from a best-effort credential
+filter. The filter blanks:
+- values after keys that name SASL, JAAS, password, secret, token, credential, key,
+  keystore, truststore, certificate or cert settings;
+- literals that embed such a key;
+- PEM blocks (`-----BEGIN ...`);
+- in text that mentions Kafka, everything from the first `OPTIONS`;
+- every option value of a data source, read, write or stream start that mentions Kafka. Authentication headers/credentials
 and result rows are not separate diagnostic fields. Restrict access and manage
 retention/disk usage; logs are Git-ignored and excluded from package builds.
 

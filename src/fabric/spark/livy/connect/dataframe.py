@@ -396,8 +396,13 @@ def compile_dataframe(
     remote_relations: Mapping[str, str] | None = None,
     registered_python_udfs: frozenset[str] = frozenset(),
     allow_streaming_reads: bool = False,
+    pipeline: bool = False,
 ) -> DataFramePreview:
-    """Validate all protocol semantics before returning any executable source."""
+    """Validate all protocol semantics before returning any executable source.
+
+    ``pipeline`` validates a pipeline flow relation: SQL relations may name pipeline
+    STREAM inputs and combine with streaming reads; cached remote relations stay rejected.
+    """
     compiler = _Compiler(
         max_local_rows=max_local_rows, max_local_bytes=max_local_bytes,
         allow_python_udfs=allow_python_udfs, max_python_udf_bytes=max_python_udf_bytes,
@@ -405,6 +410,7 @@ def compile_dataframe(
         registered_python_udfs=registered_python_udfs,
         allow_streaming_reads=allow_streaming_reads,
     )
+    compiler.pipeline = pipeline
     compiler.validate_plan(relation)
     try:
         result = compiler.relation(relation, 0)
@@ -413,6 +419,26 @@ def compile_dataframe(
             "The DataFrame plan exceeds the complexity limit."
         ) from None
     return compiler.finish(result)
+
+
+def validate_datatype(value: types.DataType) -> None:
+    """Validate a table schema: a struct of named columns with allowlisted types."""
+    if value.WhichOneof("kind") != "struct":
+        raise UnsupportedOperationError("A table schema must be a struct type.")
+    _only(value.struct, {"fields"})
+    if len(value.struct.fields) > _MAX_NODES:
+        raise UnsupportedOperationError("The table schema has too many columns.")
+    compiler = _Compiler()
+    names: set[str] = set()
+    for item in value.struct.fields:
+        _only(item, {"name", "data_type", "nullable", "metadata"})
+        folded = item.name.casefold()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", item.name) or folded in names:
+            raise UnsupportedOperationError("Table schema columns need distinct simple names.")
+        if len(item.metadata) > 4096:
+            raise UnsupportedOperationError("Table schema column metadata is too large.")
+        names.add(folded)
+        compiler.datatype(item.data_type, 1)
 
 
 def compile_python_udf_registration(
@@ -456,6 +482,7 @@ class _Compiler:
         if type(allow_streaming_reads) is not bool:
             raise ValueError("allow_streaming_reads must be a boolean.")
         self.allow_streaming_reads = allow_streaming_reads
+        self.pipeline = False
         self.streaming_reads = 0
         self.stream_tables: list[str] = []
         self.stream_paths: list[str] = []
@@ -708,12 +735,17 @@ class _Compiler:
                     "Unsupported read: a named table or native file source is required."
                 )
         elif kind == "sql":
-            if self.allow_streaming_reads:
+            if self.pipeline:
+                from fabric.spark.livy.connect.pipelines import pipeline_relation_query
+
+                code = f"spark.sql({pipeline_relation_query(node)!r})"
+            elif self.allow_streaming_reads:
                 raise UnsupportedOperationError(
                     "SQL relations cannot be combined with streaming reads; build the "
                     "static side with spark.table(...) or the DataFrame API."
                 )
-            code = f"spark.sql({query_from_relation(node)!r})"
+            else:
+                code = f"spark.sql({query_from_relation(node)!r})"
         elif kind == "range":
             value = node.range
             _only(value, {"start", "end", "step", "num_partitions"})

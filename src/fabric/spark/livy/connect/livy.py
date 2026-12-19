@@ -50,6 +50,16 @@ from .keeper import (
     start_keeper,
 )
 from .ml import MlHelper
+from .pipelines import (
+    CompiledPipelineRun,
+    PipelineControl,
+    control_body,
+    start_body,
+    start_rejection,
+    validate_poll,
+    validate_start,
+    validate_stop,
+)
 from .python_execution import PYTHON_CONTROLLED_ERRORS
 from .remote_state import RemoteObject
 from .results import DataFrameResult, decode_dataframe_result, load_json, parse_schema
@@ -139,6 +149,20 @@ _ANALYSIS_EXCEPTION_NAMES = {
     "AnalysisException",
     "pyspark.errors.exceptions.captured.AnalysisException",
     "org.apache.spark.sql.AnalysisException",
+}
+# Fabric streaming-table failures keep only Fabric's condition identifier.
+_FABRIC_STREAMING_EXCEPTION_NAMES = _ANALYSIS_EXCEPTION_NAMES | {
+    "QueryExecutionException",
+    "pyspark.errors.exceptions.captured.QueryExecutionException",
+}
+_FABRIC_STREAMING_CONDITION = re.compile(r"\[(MLV_STREAMING_[A-Z0-9_]{1,64})\]")
+_FABRIC_STREAMING_HINTS = {
+    "MLV_STREAMING_INVALID_CONNECTION":
+        "Fabric could not use the Kafka connection named by connectionId from this session.",
+    "MLV_STREAMING_TABLE_ALREADY_EXISTS":
+        "To resume an incomplete setup, retry the identical statement with IF NOT EXISTS.",
+    "MLV_STREAMING_OPERATION_NOT_SUPPORTED":
+        "Fabric does not support this operation on Kafka streaming tables.",
 }
 _REMOTE_ERROR_SUMMARIES = {
     "AnalysisException": "Check names, types, and supported operations in the query.",
@@ -281,6 +305,7 @@ class LivyClient:
         self._keepalive_error: FabricLivyError | None = None
         self._last_activity = time.monotonic()
         self._keepalive_thread: threading.Thread | None = None
+        self._pipeline_runs: set[str] = set()
         # Statement responses may echo source as well as base64-encoded output.
         self._response_limit = (
             6 * max(
@@ -603,6 +628,89 @@ class LivyClient:
                 "The streaming result exceeds max_result_bytes; no result was returned."
             )
         raise FabricResultError("The owned streaming query is not registered remotely.")
+
+    def _pipelines_guard(self) -> None:
+        if not self._config.allow_pipelines:
+            raise UnsupportedOperationError(
+                "Spark Declarative Pipelines require allow_pipelines=True."
+            )
+        if self._config.high_concurrency:
+            raise UnsupportedOperationError(
+                "Spark Declarative Pipelines are unsupported in high-concurrency sessions."
+            )
+
+    def start_pipeline(self, plan: CompiledPipelineRun) -> dict[str, Any]:
+        """Register and start one pipeline run once; an unconfirmed start is never retried."""
+        if not isinstance(plan, CompiledPipelineRun):
+            raise ValueError("Expected a compiled pipeline run.")
+        self._pipelines_guard()
+        body = start_body(plan, self._config.max_result_bytes)
+
+        def build(nonce: str) -> str:
+            # The graph execution outlives this statement; never offer the session for reuse.
+            self._state_touched = True
+            return self._stream_code(body, nonce)
+
+        result = self._execute(
+            build, lambda text, nonce: validate_start(self._stream_decode(text, nonce)),
+            write=True,
+        )
+        if result["ok"]:
+            self._pipeline_runs.add(result["run"])
+            return result
+        # Translated outside _execute: a rejected registration never poisons this client.
+        raise start_rejection(result)
+
+    def pipeline_command(self, command: PipelineControl) -> dict[str, Any]:
+        """Poll or stop one owned run; run failures are typed data, not client failures."""
+        if not isinstance(command, PipelineControl):
+            raise ValueError("Expected a validated pipeline control.")
+        self._pipelines_guard()
+        if command.run not in self._pipeline_runs:
+            raise UnsupportedOperationError("Unknown pipeline run for this session.")
+        body = control_body(command, self._config.max_result_bytes)
+        if command.operation == "poll":
+            full = self._config.pipeline_error_detail == "full"
+            result = self._execute(
+                lambda nonce: self._stream_code(body, nonce),
+                lambda text, nonce: validate_poll(
+                    self._stream_decode(text, nonce), command.cursor, full=full,
+                ),
+            )
+            if result["done"]:
+                self._pipeline_runs.discard(command.run)
+            return result
+        result = self._execute(
+            lambda nonce: self._stream_code(body, nonce),
+            lambda text, nonce: validate_stop(self._stream_decode(text, nonce)),
+            write=True,
+        )
+        if result["stopped"]:
+            self._pipeline_runs.discard(command.run)
+        return result
+
+    def _stop_owned_pipelines(self) -> None:
+        """Stop owned active pipeline runs in-band; only called on a healthy, idle client."""
+        path = f"/sessions/{self._session_id}"
+        nonce = uuid4().hex
+        wait_ms = max(1, min(60_000, int(self._config.request_timeout * 500)))
+        code = self._stream_code(
+            control_body(PipelineControl("stop", "*", 0, wait_ms), self._config.max_result_bytes),
+            nonce,
+        )
+        deadline = time.monotonic() + self._config.request_timeout
+        response = self._request(
+            "POST", f"{path}/statements", deadline, {"kind": "pyspark", "code": code}, cleanup=True,
+        )
+        statement_id = self._identifier(response.get("id"))
+        result = self._wait_statement(
+            f"{path}/statements/{statement_id}", deadline, nonce,
+            lambda text, nonce: validate_stop(self._stream_decode(text, nonce)),
+            cleanup=True,
+        )
+        if not result["stopped"]:
+            raise FabricResultError("Owned pipeline shutdown was not acknowledged.")
+        self._pipeline_runs.clear()
 
     def _stream_code(self, body: list[str], nonce: str) -> str:
         """Wrap streaming statements; one write keeps the result envelope contiguous."""
@@ -1292,6 +1400,15 @@ class LivyClient:
                         self._stop_owned_streams()
                     except FabricSparkError:
                         # Session deletion below still stops every query left running.
+                        self._failed = True
+                if (
+                    self._pipeline_runs and self._session_id is not None
+                    and not self._failed and not self._uncertain
+                ):
+                    try:
+                        self._stop_owned_pipelines()
+                    except FabricSparkError:
+                        # Session deletion below still stops every run left active.
                         self._failed = True
                 try:
                     if not self._fenced:
@@ -2546,6 +2663,20 @@ class LivyClient:
                     if match and match[1] in _ANALYSIS_ERRORS:
                         raise FabricRemoteAnalysisError(
                             match[1], _ANALYSIS_ERRORS[match[1]], terminal=terminal,
+                        )
+                if (
+                    output.get("status") == "error"
+                    and isinstance(name, str) and name in _FABRIC_STREAMING_EXCEPTION_NAMES
+                    and isinstance(value, str)
+                ):
+                    found = _FABRIC_STREAMING_CONDITION.match(value[:128])
+                    if found:
+                        hint = _FABRIC_STREAMING_HINTS.get(found[1])
+                        raise FabricRemoteError(
+                            f"Fabric rejected the streaming table operation [{found[1]}]. "
+                            + (f"{hint} " if hint else "")
+                            + "See the Fabric Spark driver logs for full diagnostics; close "
+                            "this client before retrying."
                         )
                 if isinstance(name, str) and name in _REMOTE_ERROR_SUMMARIES:
                     raise FabricRemoteError(
