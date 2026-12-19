@@ -247,7 +247,9 @@ jobs:
           tests/test_reattach_live_harness.py
           tests/test_materialized_lake_views_example.py
           tests/test_materialized_lake_views_validation_example.py
-          tests/test_structured_streaming_example.py -q
+          tests/test_structured_streaming_example.py
+          tests/test_pipelines.py tests/test_streaming_tables.py
+          tests/test_sdp_examples.py -q
 
   static:
     name: Ruff and mypy (Python 3.13)
@@ -283,7 +285,7 @@ jobs:
           examples/high_concurrency_extended.py examples/catalog_discovery.py
           examples/milestone1_analytics.py examples/milestone2_3_analytics.py
           examples/stateless_ml.py examples/materialized_lake_views_validation.py
-          examples/structured_streaming.py hatch_build.py
+          examples/structured_streaming.py examples/spark_declarative_pipelines.py hatch_build.py
 
   audit:
     name: Runtime dependency advisory audit (Python 3.13, Linux)

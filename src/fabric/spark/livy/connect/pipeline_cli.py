@@ -45,9 +45,12 @@ def _interrupt(spark: Any) -> None:
     """Stop the run on the driver and wait until the bridge confirms it (bounded)."""
     try:
         spark.interruptAll()
-    except Exception:
-        # The session may already be closing; its close path stops owned runs too.
-        pass
+    except Exception as error:
+        raise FabricSparkError(
+            "The pipeline was interrupted, but its driver stop was not confirmed. "
+            "Close the owning session and inspect Fabric before removing checkpoints "
+            "or retrying the pipeline."
+        ) from error
 
 
 def run_pipeline(
@@ -247,7 +250,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         return 0
     except KeyboardInterrupt:
-        print("spark-pipelines: interrupted; the run was stopped.", file=sys.stderr)
+        print("spark-pipelines: interrupted; owned-session cleanup was requested.", file=sys.stderr)
         return 130
     except (FabricSparkError, PySparkException, FileExistsError) as error:
         print(f"spark-pipelines: {error}", file=sys.stderr)

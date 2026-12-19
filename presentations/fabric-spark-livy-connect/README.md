@@ -1,15 +1,27 @@
 # Fabric Spark Livy Connect presentation
 
-A refreshed 11-slide, approximately 11-13 minute presentation for developers and
+A refreshed 13-slide, approximately 12-14 minute presentation for developers and
 leaders, covering SQL/batch workloads, Fabric materialized lake views (FMLV) and
-opt-in finite-trigger Structured Streaming as of December 17, 2026.
+opt-in finite-trigger Structured Streaming, plus dev8 Spark Declarative Pipelines
+(SDP), as of December 18, 2026.
 
 The PowerPoint, browser deck and PDF share one source. Slides 9 and 10 explain
-FMLV SQL and streaming respectively, including runtime, checkpoint and ownership
-limits. The deck is a supported-subset overview, not full Spark Connect parity.
+FMLV SQL and finite streaming respectively; slide 11 introduces SDP, slide 12
+distinguishes three streaming contracts, and slide 13 closes with scope and
+qualification limits. The deck is a supported-subset overview, not full Spark Connect parity.
 Use the [API guide](../../docs/api-guide.md#supported-scope) for exact coverage.
 
-**Recorded dev4 qualification, December 16:** `livy_client="sdk"` remains the
+**Current dev8 story:** `livy_client="sdk"` is the default; custom is an explicit
+fresh-session fallback, never automatic retry. SDP is opt-in and uses the existing
+Fabric Livy driver, not a hosted Connect server. **No dev8 live tests were run:
+the user explicitly prohibited them.** Offline/CI qualification is separate;
+this presentation does not invent new counts.
+
+**Historical dev7 evidence, December 18:** 72 live passes and one expected
+runtime-profile skip per backend for the dev7 wheel pair; custom combines the
+initial run and recovery rerun. This does **not** qualify new dev8 functionality.
+
+**Historical dev4 qualification, December 16:** `livy_client="sdk"` remained the
 default; **4,551 SDK offline passes**, **2,078 SDK-free passes / 47 expected
 skips**, and **all 11 public hosted checks passed**. Earlier dual-backend FMLV
 live evidence and contributor streaming results are separately attributed in
@@ -18,7 +30,7 @@ This presentation refresh does not run new live tests, qualify the new streaming
 examples on Fabric or change the approved wheel bytes. The historical December
 11/12 record below remains preserved, not added to current totals.
 
-- **[View PDF on GitHub](Fabric-Spark-Livy-Connect.pdf):** all 11 slides, with selectable
+- **[View PDF on GitHub](Fabric-Spark-Livy-Connect.pdf):** all 13 slides, with selectable
   text; no download or PowerPoint installation needed for GitHub's PDF preview.
 - **[PowerPoint](Fabric-Spark-Livy-Connect.pptx):** editable text/shapes and speaker notes.
 - **[Browser presentation](index.html):** opens locally and works offline without
@@ -67,12 +79,12 @@ the repository root in a dedicated environment:
 
 ```powershell
 python -m pip install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-python -m pip install .\dist\fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl
+python -m pip install .\dist\fabric_spark_livy_connect-1.0.1.dev8-py3-none-any.whl
 python -m pip check
 ```
 
 Other dependencies still download from the configured index; this is not a
-complete offline bundle. The connector's `1.0.1.dev7` development handoff is not an
+complete offline bundle. The connector's `1.0.1.dev8` development candidate is not an
 official Microsoft release or a new PyPI publication. Source identity and upgrades are in
 the [SDK guide](../../docs/installation.md#fabric-livy-sdk-default).
 
@@ -89,10 +101,11 @@ and support limitations remain unchanged by including its wheel.
 
 ## Current capabilities
 
-The eleven-slide visual design is shared by all three formats. Slides 1-7 cover
+The thirteen-slide visual design is shared by all three formats. Slides 1-7 cover
 the developer workflow, architecture, value, and session modes; slide 8 covers
-catalog/readers, slide 9 covers FMLV, slide 10 covers streaming, and slide 11
-closes with a focused pilot. The capability reference
+catalog/readers, slide 9 covers FMLV, slide 10 covers finite streaming, slide 11
+covers SDP, slide 12 distinguishes streaming engines and lifetimes, and slide 13
+closes with a focused evaluation. The capability reference
 below also covers supported functionality beyond the shortened slide sequence.
 
 - **Schema, typed results, and local DataFrames:** schema/explain requests,
@@ -141,7 +154,8 @@ below also covers supported functionality beyond the shortened slide sequence.
   remote checkpoints, supported Delta/file sources and table/path sinks.
   Owned query status/progress/wait/stop is supported; trusted `foreachBatch`
   additionally requires `allow_python_udfs=True` and compatible dependencies.
-  No HC, unbounded triggers or SQL `STREAM` relations. A wait timeout does not
+  No HC or unbounded triggers; SQL `STREAM` relations are pipeline-only, not
+  normal SQL. A wait timeout does not
   stop a query; streaming sessions are never warm-retained. See the
   [streaming contract](../../docs/api-guide.md#structured-streaming-phase-1-opt-in).
 - **SQL pass-through:** independent `sql_passthrough=True` opt-in for otherwise
@@ -174,6 +188,34 @@ below also covers supported functionality beyond the shortened slide sequence.
 See the [root README](../../README.md) and
 [supported API guide](../../docs/api-guide.md#supported-scope) for exact API coverage.
 
+### Dev8 pipelines and native Fabric streaming tables
+
+- **SDP:** `allow_pipelines=False` by default. Dedicated classic only; no HC,
+  session reattach, detached runs or cross-lakehouse dataset writes.
+  Schema-enabled lakehouses and same-lakehouse Delta datasets are required.
+  Unmodified Python `@dp` decorators and SQL definitions support multiple target
+  schemas; reads may span schemas and authorized lakehouses.
+- **Ownership:** `run_pipeline(spark, spec)` borrows the session and never stops
+  it; `spark-pipelines init/run/dry-run` provides the project workflow, with run
+  commands owning and closing their session. Runs block while streaming events;
+  dry-run uses the engine, not a guarantee of no remote execution.
+- **Three distinct contracts:** SDP streaming tables use the Spark graph engine.
+  `allow_streaming` governs finite-trigger Structured Streaming queries owned
+  by the session. Separate normal-mode `allow_fabric_streaming_tables=False`
+  gates Fabric Kafka `CREATE`/`REFRESH` outside pipelines; Fabric-managed
+  ingestion can outlive session closure.
+- **Backend blocker:** Fabric Kafka `CREATE`/`REFRESH` through Livy fails with
+  `MLV_STREAMING_INVALID_CONNECTION`. Failed `CREATE` may leave a draft table.
+  Use a notebook for these operations until Fabric lifts the blocker; existing
+  tables remain readable. [Issue 25](https://github.com/arshadali-dev/fabric-spark-livy-connect/issues/25)
+  tracks the blocker; [issue 26](https://github.com/arshadali-dev/fabric-spark-livy-connect/issues/26)
+  was implemented by [public PR 27](https://github.com/arshadali-dev/fabric-spark-livy-connect/pull/27),
+  not a promised backend fix.
+
+See the [pipeline contract](../../docs/api-guide.md#spark-declarative-pipelines-opt-in),
+[Python example](../../examples/spark_declarative_pipelines.py) and
+[SQL/Python project](../../examples/sdp_pipeline/). No dev8 live tests were run.
+
 ## Ownership and execution boundaries
 
 - Always use a context manager or `stop()` in `finally`; the Fabric session
@@ -203,7 +245,16 @@ See the [root README](../../README.md) and
 
 ## Verification and runtime qualification
 
-### Current dev4 evidence
+### Current dev8 qualification boundary
+
+No live Fabric tests were run for this update: the user explicitly prohibited
+them. Parent-owned offline/CI validation is separate. Historical dev7 live
+evidence is 72 passes and one expected runtime-profile skip per backend; it
+qualifies only that installed-wheel handoff, not SDP or native Kafka support.
+All new paths preserve no uncertain-write replay. Reattach cannot combine with
+`allow_pipelines=True`; pipelines do not support detached runs.
+
+### Historical dev4 evidence
 
 The December 16 handoff passed the recorded installed-wheel SDK/custom offline
 suites, two matching canonical builds and all 11 public post-merge hosted checks.
@@ -381,6 +432,12 @@ selects one streaming scenario. Neither importing these modules nor `--help`
 creates a session. The new streaming sample has offline checks, not a new
 maintainer live acceptance result.
 
+Dev8 adds the [SDP Python example](../../examples/spark_declarative_pipelines.py)
+and [SDP SQL/Python project](../../examples/sdp_pipeline/). Review their
+prerequisites and explicit write authorization before any later approved run.
+No dev8 live runs were performed for this presentation, and native Kafka
+creation/refresh through Livy remains blocked; do not present it as a working demo.
+
 For an HC survivor-and-cleanup demo:
 
 ```powershell
@@ -407,23 +464,42 @@ npm run build
 
 Then open the generated PowerPoint in desktop PowerPoint and use **File > Export >
 Create PDF/XPS** to replace [the checked-in PDF](Fabric-Spark-Livy-Connect.pdf).
-Export all 11 visible slides, not speaker-note pages; preserve selectable text
+Export all 13 visible slides, not speaker-note pages; preserve selectable text
 and document structure tags. The current PDF uses native PowerPoint export.
 The browser's **Print / PDF** button is an alternative; verify all-slide print
 layout and page size if using it. `npm run build` alone does not refresh the PDF.
 
 The generator checks slide bounds and nonempty notes. Validate that both outputs
-contain **11 slides and 11 notes**, and that PowerPoint XML/relationship parts
+contain **13 slides and 13 notes**, and that PowerPoint XML/relationship parts
 parse. Browser checks should cover text fit, navigation, notes, and print layout.
 The build also marks visible PowerPoint titles for screen readers, places them
 first in reading order, and marks non-text decorative shapes; these metadata
 changes do not alter the visible slide design.
 These presentation checks do not execute connector tests or contact Fabric.
-Check the exported PDF for 11 landscape pages, readable non-clipped text, and
+Check the exported PDF for 13 landscape pages, readable non-clipped text, and
 the retained slide order. Native export and structural audits do not
 constitute full accessibility certification or physical-printing qualification.
 
-The December 17 refresh passed the generator's geometry/notes checks and native
+The December 18 dev8 presentation refresh passed:
+
+- Build geometry and nonempty-note checks: **13 slides**, **13 matching HTML/PPTX
+  notes**, and **68 parsed XML/relationship parts**.
+- Native PowerPoint bounds: **188 text boxes**, no issues with a three-point
+  font-bearing tolerance. Native PowerPoint exported **13 landscape PDF pages**
+  with selectable text; every visible PowerPoint text line was retained.
+- Browser: **188 text boxes**, no overflow with a three-design-pixel
+  font-bearing tolerance; Home/End/arrows, notes toggling and all-13-slide print
+  visibility passed. A stricter one-screen-pixel check flags the unchanged
+  architecture label's font bearing, not a new SDP layout issue.
+- Skill accessibility audit: **no issues**. Browser text/background contrast
+  checks passed; these structural and sampled-background checks are not full
+  accessibility certification.
+
+PowerPoint automation opened only this deck, closed it, and quit its application
+only when no other presentations were open. No Fabric execution, Python library
+builds, staging, commits or publication were involved.
+
+The historical December 17 refresh passed the generator's geometry/notes checks and native
 PowerPoint text bounds with a three-point font-bearing tolerance. All **11
 landscape PDF pages** retain every visible PowerPoint text line; all **60
 OOXML/relationship parts** parse. Browser checks found **no text-box overflow

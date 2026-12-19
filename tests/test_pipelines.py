@@ -41,6 +41,7 @@ from fabric.spark.livy.connect.config import MIN_PIPELINE_RESULT_BYTES, FabricCo
 from fabric.spark.livy.connect.errors import (
     FabricRemoteError,
     FabricResultError,
+    FabricSparkError,
     UnsupportedOperationError,
 )
 from fabric.spark.livy.connect.livy import LivyClient
@@ -1686,6 +1687,42 @@ def test_pipelines_require_the_opt_in_before_any_livy_call(
         with pytest.raises(PySparkException, match="malformed materialized lake view"):
             spark.sql("CREATE MATERIALIZED VIEW mv AS SELECT 1").collect()
     assert remote.transport.calls == []
+
+
+def test_interrupt_stop_failure_is_reported_not_silently_swallowed(
+    remote: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pyspark.pipelines.spark_connect_pipeline as client
+
+    spec = project(tmp_path, "CREATE MATERIALIZED VIEW mv AS SELECT 1 AS id;")
+    fake = remote.remote
+    fake.script = [[("FlowProgress", "RUNNING", "INFO", "running", None)]]
+
+    def interrupted(results: Iterator[Any]) -> None:
+        next(iter(results))
+        raise KeyboardInterrupt
+
+    def failed_stop() -> list[str]:
+        raise RuntimeError("driver stop request failed")
+
+    with session() as spark:
+        monkeypatch.setattr(client, "handle_pipeline_events", interrupted)
+        monkeypatch.setattr(spark, "interruptAll", failed_stop)
+        with pytest.raises(FabricSparkError, match="stop was not confirmed") as caught:
+            run_pipeline(spark, spec)
+        assert isinstance(caught.value.__cause__, RuntimeError)
+        assert fake.stopped == 0
+
+
+def test_checked_in_sdp_project_uses_real_client_registration(
+    remote: SimpleNamespace, capsys: pytest.CaptureFixture[str],
+) -> None:
+    spec = Path(__file__).resolve().parents[1] / "examples" / "sdp_pipeline" / "spark-pipeline.yml"
+    with session() as spark:
+        run_pipeline(spark, spec, dry=True)
+        assert remote.remote.planned
+        assert remote.remote.stopped == 0
+    capsys.readouterr()
 
 
 def test_cli_session_bootstrap_gaps_are_closed_with_the_opt_in(remote: SimpleNamespace) -> None:

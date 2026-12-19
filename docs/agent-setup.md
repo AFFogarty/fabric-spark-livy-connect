@@ -89,6 +89,15 @@ requires a dedicated classic session with `allow_streaming=True` and a remote
 checkpoint, not HC. The generated-data examples require their own
 `--allow-writes` authorization; copying them does not select or run either feature.
 
+[SDP](api-guide.md#spark-declarative-pipelines-opt-in) also requires a schema-enabled
+lakehouse and its own `allow_pipelines=True` dedicated session, without HC or
+reattachment. Copy the [companion project](../examples/sdp_pipeline/README.md) with
+the guarded runner. `spark-pipelines dry-run` still runs remotely and consumes
+capacity; copying examples or installing the CLI does not authorize it. Do not
+run Python transformation modules directly; the pipeline loader registers them.
+Experimental Kafka SQL has a separate gate and unresolved Livy connection
+limitation; never interpret safe SQL gating as live service qualification.
+
 The agent needs appropriate file, shell, and network access. A URL alone does not
 install a skill or guarantee discovery; agents without skill support can read the
 linked workflow as ordinary Markdown. You still need authorized Fabric access,

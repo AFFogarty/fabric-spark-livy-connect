@@ -33,7 +33,7 @@ dependency for custom-only users; creating a default SDK session will fail.
 Do not install `.[sdk]` or the published `[sdk]` extra until the approved SDK
 wheel is installed locally. Do not substitute an unverified public-index package.
 
-Version `1.0.1.dev7` is a development preview. Installing the exact wheel file shown
+Version `1.0.1.dev8` is a development preview. Installing the exact wheel file shown
 below does not require `--pre`. The documented preview scope and limitations still apply.
 
 Download both wheels from the intended release's [dist](../dist) directory using
@@ -41,7 +41,7 @@ Download both wheels from the intended release's [dist](../dist) directory using
 
 | Package | Download |
 | --- | --- |
-| Connector | [prebuilt 1.0.1.dev7 wheel](../dist/fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl) |
+| Connector | [prebuilt 1.0.1.dev8 wheel](../dist/fabric_spark_livy_connect-1.0.1.dev8-py3-none-any.whl) |
 | Microsoft Fabric Livy SDK | [SDK 0.1.0.dev2 wheel](../dist/microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl) |
 | SHA-256 checksums | [SHA256SUMS](../dist/SHA256SUMS) |
 
@@ -51,10 +51,10 @@ then create a dedicated environment and install the SDK first:
 
 ```powershell
 Get-FileHash .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl -Algorithm SHA256
-Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl -Algorithm SHA256
+Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev8-py3-none-any.whl -Algorithm SHA256
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl
+.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev8-py3-none-any.whl
 .\.venv\Scripts\python.exe -m pip check
 ```
 
@@ -75,7 +75,7 @@ After installing the SDK wheel separately, pip downloads the remaining
 required dependencies during installation. The wheel has the same preview
 scope and Fabric/runtime prerequisites as installation from source.
 
-The connector wheel is a development handoff (`1.0.1.dev7`), not an official Microsoft
+The connector wheel is a development handoff (`1.0.1.dev8`), not an official Microsoft
 release or a new PyPI publication. Use the wheel pair and checksums from the same
 handoff. A future published connector release must use a new version for changed bytes.
 
@@ -339,6 +339,24 @@ Live gates must still be enabled individually. Hosted tests and offline
 conformance do not certify every deployment or authentication method.
 
 ## Limits and safety
+
+Three independent feature gates default to `False`: `allow_streaming` for
+finite-trigger Structured Streaming, `allow_pipelines` for driver-side SDP and
+`allow_fabric_streaming_tables` for experimental normal-mode Kafka SQL.
+No gate enables another or bypasses strict SQL validation. SDP requires a
+schema-enabled lakehouse, a compatible Spark 4.1 driver and a dedicated session;
+HC and reattachment are rejected before acquisition. A minimum 16,384-byte
+`max_result_bytes` is required for bounded pipeline controls.
+
+Installing dev8 also provides the `spark-pipelines` console command; no local JVM,
+Spark server or extra SDK version is needed. Its `init` is local, but `dry-run`
+and `run` are remote/billable. SQL-only SDP does not require Python UDF opt-in;
+trusted Python payloads retain the separately documented runtime/cloudpickle
+compatibility checks. Keep `pipeline_error_detail="sanitized"` by default:
+`"full"` may expose data, paths and logs and is for trusted development only.
+See [SDP prerequisites and limits](api-guide.md#spark-declarative-pipelines-opt-in).
+Kafka connection resolution from Livy remains [service-blocked](api-guide.md#fabric-streaming-tables-opt-in).
+This release adds no new maintainer live qualification.
 
 | Constructor settings | Defaults |
 | --- | --- |

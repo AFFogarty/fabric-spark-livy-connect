@@ -151,6 +151,15 @@ last cleanup message explains why the workload failed.
   polling can precede the first result. A `livy_statement_prepared` log event
   does not prove acceptance or completion. Check Fabric state and the complete
   traceback, not only the last cleanup message.
+- **SDP interrupted but driver stop not confirmed:** the error preserves the
+  underlying cancellation failure. The borrowed-session helper does not close
+  your session, and an interruption is not rollback. Close/reconcile the owning
+  session and inspect Fabric before retrying or deleting its storage. The CLI
+  reports a failure, not a successful stop, when cancellation cannot be confirmed.
+- **SDP `dry-run` starts Spark:** this is remote graph validation and consumes
+  capacity, not an offline syntax command. Use offline tests or `--help` without
+  authorization; obtain explicit approval for either run mode. SDP cannot use HC
+  or reattach, and its `allow_pipelines` flag does not enable Kafka SQL.
 
 Forced process/debugger termination does not guarantee cleanup or reuse.
 With an opt-in tracked mode it leaves an attachable record instead; see

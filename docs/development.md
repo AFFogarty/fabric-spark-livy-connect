@@ -15,11 +15,46 @@ needed to run the examples.
 $env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
 .\.venv\Scripts\python.exe -m pytest tests -q --ignore=tests\test_live_batch_analytics.py --ignore=tests\test_live_hc.py --ignore=tests\test_live_writes.py --ignore=tests\test_live_advanced.py --ignore=tests\test_live_materialized_views.py --ignore=tests\test_live_streaming.py --ignore=tests\test_live_reattach.py --ignore=tests\test_live_pipelines.py
 .\.venv\Scripts\python.exe -m ruff check src tests examples tools
-.\.venv\Scripts\python.exe -m mypy src\fabric\spark\livy\connect tools\log_dashboard.py examples\high_concurrency_extended.py examples\catalog_discovery.py examples\milestone1_analytics.py examples\milestone2_3_analytics.py examples\stateless_ml.py examples\materialized_lake_views_validation.py examples\structured_streaming.py
+.\.venv\Scripts\python.exe -m mypy src\fabric\spark\livy\connect tools\log_dashboard.py examples\high_concurrency_extended.py examples\catalog_discovery.py examples\milestone1_analytics.py examples\milestone2_3_analytics.py examples\stateless_ml.py examples\materialized_lake_views_validation.py examples\structured_streaming.py examples\spark_declarative_pipelines.py hatch_build.py
 .\.venv\Scripts\python.exe -m build
 ```
 
 ### Current validation
+
+The `1.0.1.dev8` handoff adds the reviewed public SDP contribution, its installed
+CLI and generated SQL/Python examples. Independent feature gates preserve strict
+defaults, dedicated-session ownership and no uncertain-write replay. Failed
+Ctrl-C cancellation now reports unconfirmed driver stop explicitly.
+
+**Dev8 scope is offline and required hosted checks only. No live Fabric/Kafka
+validation was run for this update, by owner request.** The Livy Kafka connection
+failure remains a service limitation, not a connector-fixed issue. Contributor
+live results in [PR 27](https://github.com/arshadali-dev/fabric-spark-livy-connect/pull/27)
+remain contributor evidence and do not qualify this refreshed wheel.
+
+Focused source tests passed **258 cases** across pipeline compiler/driver,
+streaming-table/redaction, generated examples and bridge/remote-error regressions.
+Ruff passed; mypy checked **42 source files**, including the new runner and build
+hook. The examples use the actual pinned Connect pipeline registration in the
+offline fake-driver harness; no Fabric credentials/capacity are used. Installed
+SDK/custom, canonical handoff and hosted checks gate promotion separately.
+All **eight live modules** are excluded from offline SDK commands, including
+`test_live_pipelines.py`; every live environment flag remains disabled in CI.
+The approved SDK remains `0.1.0.dev2`.
+
+| Dev8 offline surface | Verified result |
+| --- | --- |
+| Fresh installed SDK runtime, Windows/Python 3.13 | **5,132 passed, one expected POSIX-only skip**; all eight live modules excluded |
+| Fresh SDK-free custom compatibility selection | **2,576 passed, 54 expected SDK/platform skips**; includes SDP, Kafka SQL/redaction and new example contracts |
+| Static/documentation/presentation | Ruff passed; mypy checked 42 files; current 13-slide notes/accessibility and README contracts passed |
+| Handoff | Independent sdist-derived wheels match; strict Twine, exact approved SDK and manifest, isolated imports and dependency checks pass |
+
+The final documentation-only rebuild retains identical package-module bytes;
+final installed metadata/entry-point and documentation checks are run again.
+Hosted gates test the exact final wheel separately on Windows/Linux with SDK
+Python 3.11-3.13 and SDK-free compatibility. No offline number is a live result.
+
+#### Historical dev7 qualification
 
 The `1.0.1.dev7` handoff integrates Decimal precision preservation, large-integer
 fills, numeric unary and approximate-count fixes, and opt-in session reattachment.

@@ -31,7 +31,7 @@ When refreshing this handoff:
    reject that metadata even though pip can install the wheel. Twine is a
    maintainer-only validation tool, not a user installation prerequisite.
 
-The current connector handoff is development version `1.0.1.dev7`, not an official
+The current connector handoff is development version `1.0.1.dev8`, not an official
 Microsoft release or a new PyPI publication. Before publishing changed bytes, assign a
 new release version and update the filenames, links, tests, and checksums as described below.
 The SDK remains an engineering candidate; co-location does not change its
@@ -47,6 +47,19 @@ Qualify the wheel pair, not just either package's version number. See the
 unexecuted gates.
 
 ## Current preparation status
+
+The `1.0.1.dev8` handoff integrates the public SDP contribution, a bounded installed
+`spark-pipelines` CLI, SQL/Python generated-data examples and matching PPTX/HTML/PDF.
+Pipeline driver cancellation failures now propagate rather than claiming a run
+stopped. `allow_pipelines` and `allow_fabric_streaming_tables` are independent,
+disabled-by-default gates; dedicated-session SDP is incompatible with HC and
+reattachment. The approved SDK is unchanged.
+
+This update is qualified **offline and by required hosted checks only**. No new
+live Fabric or Kafka validation was authorized. Fabric's Livy Kafka connection
+resolution remains an upstream limitation; gated SQL support and safe diagnostics
+do not fix that service issue. Preserve the historical dev7 live results without
+attributing them to SDP. Repository promotion is not a PyPI/ADO publication.
 
 The `1.0.1.dev7` handoff combines the Decimal precision refresh with large-integer
 fill preservation, numeric unary/approximate-count fixes and opt-in session
@@ -186,7 +199,7 @@ grant rights or imply a Microsoft support commitment.
    and approve content intended for external distribution. A clean scan is not
    a security certification.
 2. Set the PEP 440 version in `pyproject.toml` and the package's `__version__`,
-   currently `1.0.1.dev7`. Update the README's versioned examples and wheel link.
+   currently `1.0.1.dev8`. Update the README's versioned examples and wheel link.
    Never reuse a published filename for different bytes; use a new version for
    changed releases. The final version identifier does not remove the documented
    preview limitations.
@@ -246,7 +259,7 @@ python -m pip install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
 python -m pip install -e ".[dev,sdk]"
 python -m build --outdir build\release
 python tools\release_artifacts.py stage-sdk dist build\release
-python tools\release_artifacts.py verify-handoff build\release dist --version 1.0.1.dev7
+python tools\release_artifacts.py verify-handoff build\release dist --version 1.0.1.dev8
 python -m twine check --strict build\release\*
 Get-FileHash build\release\*.whl -Algorithm SHA256
 ```
@@ -268,7 +281,7 @@ environment and audit that interpreter, not an unrelated workstation's packages:
 ```powershell
 python -m venv --without-pip build\audit-env
 python -m pip --python build\audit-env\Scripts\python.exe install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-python -m pip --python build\audit-env\Scripts\python.exe install build\release\fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl
+python -m pip --python build\audit-env\Scripts\python.exe install build\release\fabric_spark_livy_connect-1.0.1.dev8-py3-none-any.whl
 python -m pip --python build\audit-env\Scripts\python.exe freeze --all --exclude fabric-spark-livy-connect --exclude microsoft-fabric-livy | Set-Content -Encoding utf8 build\runtime-requirements.txt
 python -m pip_audit --requirement build\runtime-requirements.txt --no-deps --disable-pip --strict --format json
 ```
@@ -292,7 +305,7 @@ validated wheel, and its two-entry `dist/SHA256SUMS` must identify that exact pa
 Do not make an SDK artifact public until its owner has approved redistribution.
 
 Dispatch `release.yml` **from public `main`**, with `target=testpypi`,
-`sdk-redistribution-approved=true`, and `tag=v<version>` (for example, `v1.0.1.dev7`).
+`sdk-redistribution-approved=true`, and `tag=v<version>` (for example, `v1.0.1.dev8`).
 Approve only after checking the
 validation jobs and the artifact/checksum output. The workflow validates the
 selected tagged main commit, rechecks tag identity after approval, and selects
@@ -304,7 +317,7 @@ is distributed separately; this workflow never uploads it to PyPI.
 Run the same fail-closed availability check locally against a validated bundle:
 
 ```powershell
-python tools\release_artifacts.py public-preflight build\release --version 1.0.1.dev7
+python tools\release_artifacts.py public-preflight build\release --version 1.0.1.dev8
 ```
 
 Repository creation/visibility, reporting settings, protected environments,
@@ -318,9 +331,9 @@ wheel without dependencies from TestPyPI, then install that local wheel with
 dependencies resolved from the intended production index:
 
 ```powershell
-python -m pip download --index-url https://test.pypi.org/simple/ --no-deps --only-binary=:all: --dest build\testpypi fabric-spark-livy-connect==1.0.1.dev7
+python -m pip download --index-url https://test.pypi.org/simple/ --no-deps --only-binary=:all: --dest build\testpypi fabric-spark-livy-connect==1.0.1.dev8
 python -m pip install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-python -m pip install --index-url https://pypi.org/simple/ build\testpypi\fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl
+python -m pip install --index-url https://pypi.org/simple/ build\testpypi\fabric_spark_livy_connect-1.0.1.dev8-py3-none-any.whl
 ```
 
 After acceptance, dispatch from `main` with `target=pypi`, using the same
@@ -335,7 +348,7 @@ Finally, test a clean, external installation from PyPI:
 
 ```powershell
 python -m pip install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-python -m pip install --index-url https://pypi.org/simple/ fabric-spark-livy-connect==1.0.1.dev7
+python -m pip install --index-url https://pypi.org/simple/ fabric-spark-livy-connect==1.0.1.dev8
 python -m pip check
 python -c "from fabric.spark.livy.connect import FabricSparkSession; print(FabricSparkSession.__module__)"
 ```

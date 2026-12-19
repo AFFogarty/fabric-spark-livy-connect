@@ -1,12 +1,12 @@
 # Fabric Spark Livy Connect
 
 A preview Python connector for **Spark SQL, Fabric materialized lake views (FMLV),
-batch DataFrames and opt-in finite-trigger streaming on Microsoft Fabric**.
-Your Python code runs locally; Spark processing runs in Fabric and consumes capacity.
+batch DataFrames, finite-trigger streaming and Spark Declarative Pipelines (SDP)
+on Microsoft Fabric**. Streaming and SDP are separate opt-ins.
+Spark processing runs in Fabric and consumes capacity.
 
-Use familiar PySpark APIs to query tables, run analytics, read and write remote
-data, and return rows, pandas DataFrames or Arrow tables. No local Java or Spark
-installation, hosted gateway, or remote adapter deployment is required.
+Use PySpark for analytics, remote reads/writes and typed results. No local Java,
+Spark installation, hosted gateway or remote adapter deployment is required.
 
 > **Personal community project - not an official Microsoft release.** I created this
 > connector to give Spark developers a Spark Connect-like experience when working
@@ -36,9 +36,10 @@ separate; the connector uses it by default (`livy_client="sdk"`).
   tenant-admin-enabled Livy, and **Fabric Runtime 2.0 (Spark 4.1)**.
 - Permission to use the target data; writes also require modification permissions.
 
-**Preview scope:** SQL/batch DataFrames and opt-in finite-trigger streaming,
-not full Spark Connect parity. See [supported APIs](docs/api-guide.md)
-and [limits and safety](docs/installation.md#limits-and-safety) before larger workloads.
+**Preview:** not full Spark Connect parity; see [APIs and limits](docs/api-guide.md).
+[SDP examples](examples/sdp_pipeline/README.md) require authorization and dedicated sessions.
+[Experimental Kafka SQL](docs/api-guide.md#fabric-streaming-tables-opt-in) remains Livy-blocked.
+This handoff adds **no live Fabric qualification**.
 
 ## Get started
 
@@ -51,7 +52,7 @@ Open [dist](dist/) and use **Download raw file** for each file:
 | File | Download |
 | --- | --- |
 | Fabric Livy SDK | [SDK wheel](dist/microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl) |
-| Connector | [Connector wheel](dist/fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl) |
+| Connector | [Connector wheel](dist/fabric_spark_livy_connect-1.0.1.dev8-py3-none-any.whl) |
 | Checksums | [SHA256SUMS](dist/SHA256SUMS) |
 
 Keep the files together and use the same approved handoff for both wheels.
@@ -59,7 +60,7 @@ Compare the following hashes with the trusted checksum file before installing:
 
 ```powershell
 Get-FileHash .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl -Algorithm SHA256
-Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl -Algorithm SHA256
+Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev8-py3-none-any.whl -Algorithm SHA256
 ```
 
 ### 2. Create an environment and install SDK first
@@ -67,7 +68,7 @@ Get-FileHash .\fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl -Algorithm 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev7-py3-none-any.whl
+.\.venv\Scripts\python.exe -m pip install .\fabric_spark_livy_connect-1.0.1.dev8-py3-none-any.whl
 .\.venv\Scripts\python.exe -m pip check
 ```
 
@@ -120,7 +121,7 @@ with FabricSparkSession(
     spark.sql("SELECT 1 AS example_value").show()
 ```
 
-For FMLV and streaming samples, see [examples](docs/examples.md).
+For FMLV, streaming and SDP samples, see [examples](docs/examples.md).
 
 For a specific published Fabric Environment, also pass `environment_id="<environment-id>"`.
 You can keep IDs in your own configuration instead; see the

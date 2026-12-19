@@ -1,0 +1,8 @@
+name: fabric_sdp_example
+database: dbo
+storage: Files/sdp_example_storage
+configuration:
+  spark.sql.shuffle.partitions: "2"
+libraries:
+  - glob:
+      include: transformations/**

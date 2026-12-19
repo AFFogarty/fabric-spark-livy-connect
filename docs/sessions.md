@@ -2,6 +2,23 @@
 
 [Back to the quick start](../README.md)
 
+## Dedicated SDP sessions
+
+[Spark Declarative Pipelines](api-guide.md#spark-declarative-pipelines-opt-in)
+requires `allow_pipelines=True` and a dedicated schema-enabled lakehouse session.
+Combining pipelines with HC or `reattach != "off"` fails before acquisition:
+pipeline mutations are not journaled and no detached run/handle API is provided.
+The CLI owns/closes its session; `run_pipeline(spark, ...)` borrows yours and never
+closes it. Runs block while bounded events are returned. Explicit SDK/custom
+selection is unchanged; failed starts and uncertain writes are never replayed.
+
+Ctrl-C requests bounded driver stop. If stop cannot be confirmed, the helper
+raises an explicit error; inspect Fabric and close the owning session before
+retrying or deleting checkpoints. Do not interpret an interruption or a lost
+acknowledgement as rollback. Closing a session does not delete pipeline outputs.
+The separate experimental Fabric Kafka streaming-table gate does not enable SDP;
+its service-owned ingestion may outlive connector close.
+
 ## Optional High Concurrency
 
 Use `high_concurrency=True` to acquire an isolated execution context (REPL)

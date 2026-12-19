@@ -8,8 +8,9 @@ and explicit custom transport; it does not expand the API subset below.
 
 ## How it works
 
-A preview Python connector for **SQL, batch DataFrames and opt-in finite-trigger
-Structured Streaming on Microsoft Fabric Spark**. It uses the real OSS Spark Connect client and an
+A preview Python connector for **SQL, batch DataFrames, opt-in finite-trigger
+Structured Streaming and Spark Declarative Pipelines on Microsoft Fabric Spark**.
+It uses the real OSS Spark Connect client and an
 automatically managed, authenticated local bridge to execute ordinary PySpark
 through existing Fabric Livy APIs. No remote adapter, hosted gateway, local Java,
 or Fabric platform changes are required.
@@ -24,7 +25,7 @@ Use familiar Spark SQL and DataFrame APIs to discover data, run batch analytics,
 read and write remote data, manage views and table structure, and retrieve typed
 results locally. The connector also supports owned cache/checkpoint state,
 selected stateless ML transforms, opt-in Python/pandas execution on compatible
-remote runtimes, and the finite-trigger streaming subset described below.
+remote runtimes, and the separately gated streaming and pipeline subsets below.
 
 ### Capabilities at a glance
 
@@ -42,6 +43,8 @@ remote runtimes, and the finite-trigger streaming subset described below.
 | [Materialized lake views](#fabric-materialized-lake-views) | Create table-based or OneLake file-ingesting Fabric materialized lake views with constraints, refresh hints, partitions and properties; refresh, rename, drop, list and show their definitions |
 | [Batch writes](#batch-writes) | Use V1/V2 writers, merge and SQL writes for supported remote tables and file formats |
 | [Structured Streaming](#structured-streaming-phase-1-opt-in) | Opt into finite `availableNow`/`once` streams from Delta tables or remote files into Delta tables, file paths or `foreachBatch`, with query status, progress and await controls |
+| [Spark Declarative Pipelines](#spark-declarative-pipelines-opt-in) | Opt into SQL/Python pipeline definitions, blocking runs, refresh selection and remote dry-run through the Fabric driver's engine; dedicated sessions only |
+| [Fabric Kafka streaming tables](#fabric-streaming-tables-opt-in) | Separate experimental CREATE/REFRESH SQL gate with strict options and redacted diagnostics; Livy connection resolution remains service-blocked |
 | [Cache and checkpoints](advanced-usage.md#owned-cache-and-checkpoint-state) | Cache/persist/unpersist in classic sessions; create owned local checkpoints in classic/HC or durable checkpoints with an explicit classic-session storage root |
 | [Stateless ML](advanced-usage.md#stateless-ml-transformers) | Compose Tokenizer, RegexTokenizer, StopWordsRemover and Binarizer through standard `pyspark.ml` APIs |
 | [Python and pandas execution](advanced-usage.md#opt-in-python-and-pandas-execution) | Opt into scalar Python/pandas UDFs, registration, and pandas/Arrow map, grouped and cogrouped operations on remote PySpark 4.1.x with matching Python 3.13 major/minor and bundled cloudpickle |
@@ -64,7 +67,8 @@ coverage, and the sections below for each API's prerequisites.
 triggers, listeners and `foreach` remain unsupported. Other exclusions are JDBC
 reads/writes and arbitrary data-source providers,
 catalog APIs outside the documented subset, global temporary views, parameterized SQL,
-public cancellation, and concurrent actions within one session. Process-restart
+general-purpose public cancellation, and concurrent actions within one session.
+SDP has its own bounded driver interruption contract. Process-restart
 recovery is available only through the opt-in
 [reattach](sessions.md#reattach-after-client-termination) options, which never
 re-execute an unfinished operation.
@@ -798,6 +802,11 @@ reattaching to queries across client processes.
 
 ## Spark Declarative Pipelines (opt-in)
 
+The dev8 handoff is offline/hosted-qualified only; no new maintainer live Fabric
+qualification was run. Use the [guarded generated-data runner](../examples/spark_declarative_pipelines.py)
+and [SQL/Python project](../examples/sdp_pipeline/README.md). SDP streaming datasets
+are distinct from standalone finite-trigger streams and Fabric Kafka streaming tables.
+
 [Spark Declarative Pipelines](https://spark.apache.org/docs/4.1.1/declarative-pipelines-programming-guide.html)
 (SDP) are disabled by default (`allow_pipelines=False`). Opt in on a dedicated session;
 `allow_pipelines=True` cannot be combined with `high_concurrency=True`. SQL files and
@@ -809,6 +818,10 @@ on `StartRun`, registers it with Spark 4.1's pipeline engine on the Fabric drive
 Livy statement. Events stream back while the run executes.
 
 ### Running a pipeline
+
+`dry-run` validates on **remote Fabric**, consumes capacity and may create graph
+state/storage; it is not an offline or read-only permission check. `init` is local.
+Obtain authorization before either run command.
 
 The `spark-pipelines` command matches the launcher in full Spark distributions
 (pyspark-client ships neither that launcher nor a Spark Connect server):
@@ -854,8 +867,11 @@ with FabricSparkSession(
 Session ownership follows OSS. The command creates its own session and stops it when the
 run ends. `run_pipeline(spark, spec)` borrows the caller's session and never stops it.
 A run blocks while it streams events. Ctrl-C (`KeyboardInterrupt`) or
-`spark.interruptAll()` stops the run on the Fabric driver, waits for the stop, and leaves
-the session usable. In debugger-safe mode, a pipeline session starts its isolated bridge
+`spark.interruptAll()` requests bounded stop on the Fabric driver. After a confirmed
+stop the session remains usable. If Ctrl-C cannot confirm driver stop, the helper
+raises an explicit error rather than silently claiming success; close the owning
+session and inspect Fabric before retrying or deleting checkpoints. Session
+closure/stop is not transactional rollback. In debugger-safe mode, a pipeline session starts its isolated bridge
 process in its own process group, so a console Ctrl-C reaches the run only through
 this interrupt. Detached runs are a planned follow-up that would compose with session
 reattach.
