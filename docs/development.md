@@ -257,8 +257,13 @@ read-limit rejection/recovery, Delta history/version restore, and dynamic/static
 partition overwrite, using only its own UUID-named tables. Advanced tests write a
 durable checkpoint beneath a UUID-named
 directory in the lakehouse's `Files` area. Materialized lake view tests create
-disposable source tables and views in the `dbo` schema and files under `Files`;
-they require a schema-enabled lakehouse. Streaming tests run finite
+disposable source tables and views in the `dbo` schema and one UUID-named schema,
+and files under `Files`; they require a schema-enabled lakehouse. Tests whose
+statements Fabric is expected to reject run them in short-lived extra sessions.
+Two optional settings name other lakehouses in the same workspace that receive only
+generated source tables: `FABRIC_CONNECT_LIVE_MLV_SECOND_LAKEHOUSE` (schema-enabled,
+for cross-lakehouse sources) and `FABRIC_CONNECT_LIVE_MLV_SCHEMALESS_LAKEHOUSE`
+(without schemas); without the latter, its test skips. Streaming tests run finite
 `availableNow` queries between UUID-named tables, keeping checkpoints and path
 sinks beneath one UUID-named `Files` folder that teardown removes. Reattach
 tests start child clients under UUID-named slots, end them with `Process.kill()`

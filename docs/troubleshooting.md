@@ -90,6 +90,22 @@ last cleanup message explains why the workload failed.
   nonterminal/truncated errors, and uncertain outcomes. These failures still
   require closing the client. A session recovered from an analysis failure is
   deleted on close rather than published for warm reuse.
+- **Fabric materialized lake view fails with an `[MLV_...]` condition:** the
+  connector keeps only Fabric's condition and a hint. The failure ends the client;
+  open a new one to continue. Common conditions:
+  - `MLV_CONSTRAINT_VIOLATION`: rows broke an `ON MISMATCH FAIL` constraint. Fix the
+    source rows or use `ON MISMATCH DROP`.
+  - `MLV_SOURCE_ENTITY_NOT_FOUND`: a source table or view was dropped or is
+    inaccessible. Restore the source, or drop and recreate the view.
+  - `MLV_SCHEMA_MISMATCH`: `CREATE OR REPLACE` changed the output columns. Drop the
+    view and create it again.
+  - `MLV_INGEST_CHANGES_REQUIRED`: an `APPEND_ONLY` or `MIRROR` file-ingesting view
+    was refreshed without `FULL`. Use `REFRESH MATERIALIZED LAKE VIEW name FULL`.
+  - `MLV_INGEST_SCHEMA_DRIFT`: files no longer match a `FIXED`-schema view. Restore
+    matching files or recreate the view with `'schema_mode' = 'DYNAMIC'`.
+  Full diagnostics remain in the Fabric Spark driver logs. In a lakehouse without
+  schemas, MLV SQL may fail with `ParseException` where Fabric has not enabled MLVs
+  for such lakehouses.
 - **Fabric streaming table fails with `MLV_STREAMING_INVALID_CONNECTION`:** on
   Fabric Runtime 2.0, Livy sessions cannot resolve the Kafka connection, so `CREATE`
   and `REFRESH STREAMING TABLE` fail even with a valid connection. The failure ends
