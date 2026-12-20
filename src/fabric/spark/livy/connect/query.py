@@ -649,6 +649,21 @@ def _validate_generated_column(
         raise UnsupportedOperationError("Use explicit GENERATED ALWAYS AS (expression).")
 
 
+def _named_table(node: exp.Expression | None) -> bool:
+    """One to four identifier parts; sqlglot nests a four-part name's last two in a Dot."""
+    if not isinstance(node, exp.Table):
+        return False
+    name = node.this
+    if isinstance(name, exp.Dot):
+        if not isinstance(name.this, exp.Identifier) or not isinstance(
+            name.expression, exp.Identifier,
+        ):
+            return False
+    elif not isinstance(name, exp.Identifier):
+        return False
+    return len(node.parts) <= 4 and all(isinstance(part, exp.Identifier) for part in node.parts)
+
+
 def compile_sql_write(query: str) -> str:
     """Validate one allowlisted batch SQL write and preserve its original text.
 
@@ -702,7 +717,7 @@ def compile_sql_write(query: str) -> str:
     target = root.this
     if isinstance(target, exp.Schema):
         target = target.this
-    if not isinstance(target, exp.Table) or not isinstance(target.this, exp.Identifier):
+    if not _named_table(target):
         raise UnsupportedOperationError("A named target table is required.")
     structural = {
         "Insert",
@@ -763,7 +778,9 @@ def compile_sql_write(query: str) -> str:
         elif isinstance(node, exp.Func):
             if not isinstance(node, exp.Exists):
                 compiler.sql_function(node)
-        elif type(node).__name__ not in structural | _SQL_NODES:
+        elif type(node).__name__ not in structural | _SQL_NODES and not (
+            isinstance(node, exp.Dot) and node.arg_key == "this" and _named_table(node.parent)
+        ):
             raise UnsupportedOperationError(f"Unsupported SQL write syntax: {type(node).__name__}.")
         if isinstance(node, exp.Table):
             if not all(isinstance(part, exp.Identifier) for part in node.parts):

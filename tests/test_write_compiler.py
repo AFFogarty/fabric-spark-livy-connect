@@ -442,6 +442,15 @@ def test_merge_protocol_rejected(
         "UPDATE t SET value = upper(value) WHERE id = 1",
         "DELETE FROM t WHERE id IN (SELECT id FROM s)",
         "-- preserve this comment\nINSERT INTO `odd``t` SELECT * FROM s;",
+        # Three- and four-part names reach other lakehouses and workspaces.
+        "CREATE TABLE lake.dbo.t (id INT) USING delta",
+        "CREATE TABLE `My Workspace`.`raw-lake`.dbo.t (id INT) USING delta "
+        "TBLPROPERTIES ('delta.enableChangeDataFeed'='true')",
+        "INSERT INTO `My Workspace`.lake.dbo.t SELECT * FROM ws.other_lake.bronze.s",
+        "UPDATE ws.lake.dbo.t SET value = 1 WHERE id = 2",
+        "DELETE FROM ws.lake.dbo.t WHERE id = 2",
+        "MERGE INTO ws.lake.dbo.t t USING ws.lake.dbo.s s ON t.id = s.id "
+        "WHEN MATCHED THEN DELETE",
     ],
 )
 def test_sql_writes_preserve_original(sql: str) -> None:
@@ -473,6 +482,10 @@ def test_sql_writes_preserve_original(sql: str) -> None:
         "CREATE TABLE t USING parquet AS SELECT * FROM read_files('x')",
         "CREATE TABLE t USING parquet OPTIONS (path 'x',)",
         "CREATE TABLE t USING parquet OPTIONS (path 'x' path 'y')",
+        "INSERT INTO a.b.c.d.e SELECT 1",
+        "INSERT INTO t SELECT * FROM a.b.c.d.e",
+        "INSERT INTO ws.jdbc.dbo.t SELECT 1",
+        "INSERT INTO t SELECT * FROM ws.stream.dbo.s",
     ],
 )
 def test_sql_writes_reject_unsupported(sql: str) -> None:
