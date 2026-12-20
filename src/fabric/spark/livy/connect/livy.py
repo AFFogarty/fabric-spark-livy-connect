@@ -150,12 +150,38 @@ _ANALYSIS_EXCEPTION_NAMES = {
     "pyspark.errors.exceptions.captured.AnalysisException",
     "org.apache.spark.sql.AnalysisException",
 }
-# Fabric streaming-table failures keep only Fabric's condition identifier.
-_FABRIC_STREAMING_EXCEPTION_NAMES = _ANALYSIS_EXCEPTION_NAMES | {
+# Fabric materialized lake view and streaming-table failures keep only Fabric's
+# condition identifier; the message can name workspaces, tables, paths and options.
+_FABRIC_MLV_EXCEPTION_NAMES = _ANALYSIS_EXCEPTION_NAMES | {
     "QueryExecutionException",
     "pyspark.errors.exceptions.captured.QueryExecutionException",
 }
-_FABRIC_STREAMING_CONDITION = re.compile(r"\[(MLV_STREAMING_[A-Z0-9_]{1,64})\]")
+_FABRIC_MLV_CONDITION = re.compile(r"\[(MLV_[A-Z0-9_]{1,64})\]")
+# Spark 4.1's parser rejects unregistered error classes, so Fabric reports parse-time MLV
+# conditions as the unquoted token of a syntax error; Spark quotes genuine SQL tokens.
+_PARSE_EXCEPTION_NAMES = {
+    "ParseException",
+    "pyspark.errors.exceptions.captured.ParseException",
+    "org.apache.spark.sql.catalyst.parser.ParseException",
+}
+_FABRIC_PARSE_MLV_CONDITION = re.compile(
+    r"\[PARSE_SYNTAX_ERROR\] Syntax error at or near (MLV_[A-Z0-9_]{1,64}):"
+)
+_FABRIC_MLV_HINTS = {
+    "MLV_CONSTRAINT_VIOLATION": "Rows violated an ON MISMATCH FAIL constraint.",
+    "MLV_SOURCE_ENTITY_NOT_FOUND":
+        "A source of the materialized lake view is missing or inaccessible.",
+    "MLV_NOT_FOUND": "Check the materialized lake view name, schema and lakehouse.",
+    "MLV_SCHEMA_MISMATCH":
+        "The query's output schema differs from the existing view; to change its columns, "
+        "drop the view and create it again.",
+    "MLV_INGEST_CHANGES_REQUIRED":
+        "From a Spark session, refresh this file-ingesting view with REFRESH ... FULL.",
+    "MLV_INGEST_SCHEMA_DRIFT": "The source files no longer match this FIXED-schema view.",
+    "MLV_INGEST_PATH_NOT_FOUND": "Check that the OneLake_Files path exists and is accessible.",
+    "MLV_INGEST_UNSUPPORTED_OPTION": "Fabric does not permit this OneLake_Files option.",
+    "MLV_INGEST_JSON_NOT_ENABLED": "Fabric has not enabled JSON file ingestion for this session.",
+}
 _FABRIC_STREAMING_HINTS = {
     "MLV_STREAMING_INVALID_CONNECTION":
         "Fabric could not use the Kafka connection named by connectionId from this session.",
@@ -2664,20 +2690,25 @@ class LivyClient:
                         raise FabricRemoteAnalysisError(
                             match[1], _ANALYSIS_ERRORS[match[1]], terminal=terminal,
                         )
-                if (
-                    output.get("status") == "error"
-                    and isinstance(name, str) and name in _FABRIC_STREAMING_EXCEPTION_NAMES
-                    and isinstance(value, str)
-                ):
-                    found = _FABRIC_STREAMING_CONDITION.match(value[:128])
-                    if found:
-                        hint = _FABRIC_STREAMING_HINTS.get(found[1])
-                        raise FabricRemoteError(
-                            f"Fabric rejected the streaming table operation [{found[1]}]. "
-                            + (f"{hint} " if hint else "")
-                            + "See the Fabric Spark driver logs for full diagnostics; close "
-                            "this client before retrying."
-                        )
+                found = None
+                if output.get("status") == "error" and isinstance(value, str):
+                    if isinstance(name, str) and name in _FABRIC_MLV_EXCEPTION_NAMES:
+                        found = _FABRIC_MLV_CONDITION.match(value[:128])
+                    elif isinstance(name, str) and name in _PARSE_EXCEPTION_NAMES:
+                        # PySpark's ParseException text starts with a newline.
+                        found = _FABRIC_PARSE_MLV_CONDITION.match(value[:160].lstrip())
+                if found:
+                    streaming = found[1].startswith("MLV_STREAMING_")
+                    hint = (_FABRIC_STREAMING_HINTS if streaming else _FABRIC_MLV_HINTS).get(
+                        found[1],
+                    )
+                    subject = "streaming table" if streaming else "materialized lake view"
+                    raise FabricRemoteError(
+                        f"Fabric rejected the {subject} operation [{found[1]}]. "
+                        + (f"{hint} " if hint else "")
+                        + "See the Fabric Spark driver logs for full diagnostics; close "
+                        "this client before retrying."
+                    )
                 if isinstance(name, str) and name in _REMOTE_ERROR_SUMMARIES:
                     raise FabricRemoteError(
                         f"The remote Spark preview failed ({name}). "
