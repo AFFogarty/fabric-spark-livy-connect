@@ -21,6 +21,24 @@ $env:FABRIC_CONNECT_REQUIRE_SDK_TESTS = "1"
 
 ### Current validation
 
+The `1.0.1.dev9` handoff integrates the four original commits from
+[MLV PR 29](https://github.com/arshadali-dev/fabric-spark-livy-connect/pull/29).
+Fabric MLV condition identifiers and known-condition hints remain redacted;
+failed writes still fence the client. Batch SQL writes accept up to four named
+identifier parts without admitting table functions, five-part or arbitrary
+struct/function `Dot` syntax. Expanded offline scenarios check exact SQL forwarding,
+single execution and refresh-metric results.
+
+**No live Fabric validation is run for dev9, explicitly by owner request.**
+The contributor's live MLV/write results remain attributed to the original PR
+head and do not qualify this refreshed artifact. All eight live modules remain
+excluded from offline commands and live CI flags stay disabled. The SDK is
+unchanged at `0.1.0.dev2`; canonical builds, installed-wheel regressions, static
+checks and required hosted checks gate private-first/public promotion.
+The focused MLV/Livy/write/pass-through selection passed **660 offline cases**.
+
+#### Historical dev8 qualification
+
 The `1.0.1.dev8` handoff adds the reviewed public SDP contribution, its installed
 CLI and generated SQL/Python examples. Independent feature gates preserve strict
 defaults, dedicated-session ownership and no uncertain-write replay. Failed
