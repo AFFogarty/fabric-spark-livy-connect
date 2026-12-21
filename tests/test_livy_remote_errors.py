@@ -109,14 +109,21 @@ def test_potential_side_effects_remain_fatal_with_safe_diagnostics(setup: Any, m
 
 
 @pytest.mark.parametrize("name", ["QueryExecutionException", "AnalysisException"])
-@pytest.mark.parametrize(("condition", "hint"), [
-    ("MLV_STREAMING_INVALID_CONNECTION", "Kafka connection named by connectionId"),
-    ("MLV_STREAMING_TABLE_ALREADY_EXISTS", "IF NOT EXISTS"),
-    ("MLV_STREAMING_OPERATION_NOT_SUPPORTED", "not support this operation"),
-    ("MLV_STREAMING_BOOTSTRAP_NO_DATA", None),
+@pytest.mark.parametrize(("condition", "subject", "hint"), [
+    ("MLV_STREAMING_INVALID_CONNECTION", "streaming table", "named by connectionId"),
+    ("MLV_STREAMING_TABLE_ALREADY_EXISTS", "streaming table", "IF NOT EXISTS"),
+    ("MLV_STREAMING_OPERATION_NOT_SUPPORTED", "streaming table", "not support this operation"),
+    ("MLV_STREAMING_BOOTSTRAP_NO_DATA", "streaming table", None),
+    ("MLV_CONSTRAINT_VIOLATION", "materialized lake view", "ON MISMATCH FAIL"),
+    ("MLV_SOURCE_ENTITY_NOT_FOUND", "materialized lake view", "missing or inaccessible"),
+    ("MLV_NOT_FOUND", "materialized lake view", "Check the materialized lake view name"),
+    ("MLV_SCHEMA_MISMATCH", "materialized lake view", "drop the view and create it again"),
+    ("MLV_SESSION_MISMATCH", "materialized lake view", None),
+    ("MLV_INGEST_SCHEMA_DRIFT", "materialized lake view", "FIXED-schema view"),
+    ("MLV_INGEST_JSON_NOT_ENABLED", "materialized lake view", "JSON file ingestion"),
 ])
-def test_fabric_streaming_condition_is_kept_and_the_write_stays_fatal(
-    setup: Any, name: str, condition: str, hint: str | None,
+def test_fabric_mlv_condition_is_kept_and_the_write_stays_fatal(
+    setup: Any, name: str, condition: str, subject: str, hint: str | None,
 ) -> None:
     ready(setup, Response({"state": "available", "output": {
         "status": "error", "ename": name,
@@ -124,9 +131,35 @@ def test_fabric_streaming_condition_is_kept_and_the_write_stays_fatal(
     }}))
     with pytest.raises(FabricLivyError, match=rf"\[{condition}\]") as caught:
         setup.client.execute_write(CompiledWrite(("spark.write_once()",)))
+    message = str(caught.value)
     assert_redacted(caught.value)
-    assert "Data may have changed" in str(caught.value)
-    assert (hint in str(caught.value)) if hint else "connectionId" not in str(caught.value)
+    assert f"Fabric rejected the {subject} operation" in message
+    assert "Data may have changed" in message
+    if hint:
+        assert hint in message
+    else:
+        assert "connectionId" not in message and "ON MISMATCH" not in message
+    assert setup.client._failed
+
+
+@pytest.mark.parametrize(("evalue", "condition", "hint"), [
+    (f"\n[PARSE_SYNTAX_ERROR] Syntax error at or near MLV_INGEST_CHANGES_REQUIRED: "
+     f"[MLV_INGEST_CHANGES_REQUIRED] File-sourced view {SECRET} requires a clause.",
+     "MLV_INGEST_CHANGES_REQUIRED", "REFRESH ... FULL"),
+    (f"[PARSE_SYNTAX_ERROR] Syntax error at or near MLV_INGEST_UNSUPPORTED_OPTION: "
+     f"Option 'mode' is not permitted (key=mode). == SQL == {SECRET}",
+     "MLV_INGEST_UNSUPPORTED_OPTION", "OneLake_Files option"),
+])
+def test_fabric_mlv_condition_wrapped_as_a_parse_error_is_kept(
+    setup: Any, evalue: str, condition: str, hint: str,
+) -> None:
+    ready(setup, Response({"state": "available", "output": {
+        "status": "error", "ename": "ParseException", "evalue": evalue, "traceback": [SECRET],
+    }}))
+    with pytest.raises(FabricLivyError, match=rf"\[{condition}\]") as caught:
+        setup.client.execute_write(CompiledWrite(("spark.write_once()",)))
+    assert_redacted(caught.value)
+    assert hint in str(caught.value) and "mode" not in str(caught.value)
     assert setup.client._failed
 
 
@@ -134,18 +167,27 @@ def test_fabric_streaming_condition_is_kept_and_the_write_stays_fatal(
     {"ename": "QueryExecutionException",
      "evalue": f"{SECRET} [MLV_STREAMING_INVALID_CONNECTION]"},
     {"ename": "PythonException", "evalue": f"[MLV_STREAMING_INVALID_CONNECTION] {SECRET}"},
+    {"ename": "PythonException", "evalue": f"[MLV_CONSTRAINT_VIOLATION] {SECRET}"},
     {"ename": "QueryExecutionException", "evalue": f"[MLV_STREAMING_{SECRET}] bad"},
-    {"ename": "QueryExecutionException", "evalue": f"[MLV_OTHER_CONDITION] {SECRET}"},
-    {"ename": "QueryExecutionException", "evalue": "[MLV_STREAMING_" + "A" * 65 + "] x"},
+    {"ename": "AnalysisException", "evalue": f"[MLV_{SECRET}] bad"},
+    {"ename": "AnalysisException", "evalue": f"[mlv_constraint_violation] {SECRET}"},
+    {"ename": "QueryExecutionException", "evalue": "[MLV_" + "A" * 65 + "] x"},
+    {"ename": "AnalysisException", "evalue": f"{SECRET} [MLV_NOT_FOUND]"},
+    # Spark quotes genuine SQL tokens, and parse errors carry only the wrapped form.
+    {"ename": "ParseException",
+     "evalue": f"[PARSE_SYNTAX_ERROR] Syntax error at or near 'MLV_TABLE': {SECRET}"},
+    {"ename": "ParseException", "evalue": f"[MLV_CONSTRAINT_VIOLATION] {SECRET}"},
+    {"ename": "AnalysisException",
+     "evalue": f"[PARSE_SYNTAX_ERROR] Syntax error at or near MLV_NOT_FOUND: {SECRET}"},
 ])
-def test_spoofed_or_unlisted_streaming_conditions_stay_redacted(
+def test_spoofed_or_unlisted_mlv_conditions_stay_redacted(
     setup: Any, output: dict[str, Any],
 ) -> None:
     ready(setup, Response({"state": "available", "output": {"status": "error", **output}}))
     with pytest.raises(FabricLivyError) as caught:
         show(setup)
     assert_redacted(caught.value)
-    assert "streaming table operation" not in str(caught.value)
+    assert "Fabric rejected the" not in str(caught.value)
     assert setup.client._failed
 
 

@@ -483,8 +483,10 @@ Python execution has a separate [opt-in contract](advanced-usage.md#opt-in-pytho
   set operation or CTE.
 - File ingestion: `USING OneLake_Files OPTIONS ('format' = 'csv'|'parquet',
   'path' = 'abfss://...', ...)` with an optional FROM-less `AS SELECT`. Fabric
-  requires an absolute OneLake URI and rejects relative `Files/...` paths, and
-  file-ingesting views are refreshed with `FULL`. Options are
+  requires an absolute OneLake URI and rejects relative `Files/...` paths. From a
+  Spark session, `APPEND_ONLY` and `MIRROR` file-ingesting views refresh only with
+  `FULL` (Fabric's scheduled refresh supplies their file changes); `FULL`-mode views
+  refresh the folder as a snapshot either way. Options are
   limited to the documented CSV/Parquet keys; `mode` is rejected because Fabric
   manages malformed rows.
 - `REFRESH MATERIALIZED LAKE VIEW name [FULL]`.
@@ -501,23 +503,44 @@ spark.sql("""
     PARTITIONED BY (region)
     AS SELECT region, order_id, amount FROM bronze.orders
 """)
-spark.sql("REFRESH MATERIALIZED LAKE VIEW silver.order_totals FULL")
+refresh = spark.sql("REFRESH MATERIALIZED LAKE VIEW silver.order_totals")
+metrics = {row.metric_name: row.metric_value for row in refresh.collect()}
+print(metrics["RefreshPolicy"])  # IncrementalRefresh, FullRefresh or NoRefresh
 spark.sql("SHOW MATERIALIZED LAKE VIEWS IN silver").show()
 ```
 
 Mutations execute eagerly and once, like the lifecycle commands above; an
-unconfirmed outcome is not retried. Names can have up to four parts
-(`workspace.lakehouse.schema.name`). The SQL text is sent unchanged: Fabric performs
+unconfirmed outcome is not retried. `CREATE` and `REFRESH` return Fabric's result
+as `metric_name`/`metric_value` rows, including `RefreshPolicy`,
+`TotalRowsProcessed` and, for views with constraints, `TotalRowsDropped` and
+`TotalViolations`. Names can have up to four parts
+(`workspace.lakehouse.schema.name`; quote names such as `` `My Workspace` `` with
+backticks), so a view can read tables and views in other schemas and lakehouses of
+the workspace. The SQL text is sent unchanged: Fabric performs
 semantic checks, permissions, lineage and refresh, and MLVs require a
-schema-enabled lakehouse. Before creating a view with `REFRESH_HINT`, set
+schema-enabled lakehouse. A schema-enabled lakehouse names a schema-less
+lakehouse's tables `workspace.lakehouse.dbo.table`. Before creating a view with
+`REFRESH_HINT`, set
 `spark.conf.set("spark.materialized.lake.views.dv.auto.create.enabled", "true")`.
 For incremental refresh, enable change data feed on source tables with
-`ALTER TABLE ... SET TBLPROPERTIES (delta.enableChangeDataFeed = true)`.
+`ALTER TABLE ... SET TBLPROPERTIES (delta.enableChangeDataFeed = true)`. Fabric
+chooses the refresh policy; query shapes it cannot maintain incrementally, such as
+window functions or `AVG`, fall back to a full refresh. `CREATE OR REPLACE` can
+change a view's query but not its output columns: drop and recreate the view instead.
+
+When Fabric rejects an MLV statement, the error keeps Fabric's condition, such as
+`[MLV_CONSTRAINT_VIOLATION]`, `[MLV_SOURCE_ENTITY_NOT_FOUND]`,
+`[MLV_SCHEMA_MISMATCH]` or `[MLV_INGEST_SCHEMA_DRIFT]`, plus a short hint for known
+conditions. No SQL, names, paths or option values are copied from Fabric's message.
+Like other failed writes, the failure ends the client; check the view before
+retrying. See [troubleshooting](troubleshooting.md).
 
 MLV statements outside this grammar, such as newer clauses, refresh modes or
-undocumented OneLake_Files options, are rejected locally with an MLV-specific error.
-With the opt-in [SQL pass-through](#dataframe-api-equivalent)
-(`sql_passthrough=True`), they run in Fabric, which accepts or rejects them.
+undocumented OneLake_Files options and formats, are rejected locally with an
+MLV-specific error. With the opt-in [SQL pass-through](#dataframe-api-equivalent)
+(`sql_passthrough=True`), they run in Fabric, which accepts or rejects them; for
+example, Fabric reports `[MLV_INGEST_JSON_NOT_ENABLED]` for JSON file ingestion
+where it is not enabled.
 
 FMLV SQL does not require `allow_streaming=True`: native Fabric refresh is
 separate from `readStream`/`writeStream`. For generated-data validation, use the
@@ -608,7 +631,9 @@ rows.write.format("delta").mode("append").saveAsTable("dbo.customer_categories")
   the requested semantics. XML needs `.option("rowTag", "ROW")` on the tested
   runtime; use the same value when reading.
 - SQL writes execute eagerly at `spark.sql(...)` and return materialized results,
-  so later `collect`/`show` calls do not repeat the command.
+  so later `collect`/`show` calls do not repeat the command. Table names can have
+  up to four parts (`` `My Workspace`.lakehouse.schema.table ``), so a write can
+  target another lakehouse in the workspace.
 - Explicit `USING delta` table definitions support generated columns with
   validated deterministic scalar expressions, including derived partition keys:
 

@@ -171,6 +171,46 @@ FROM (VALUES (1, 'Alice'), (2, 'Bob'), (3, 'Ann')) AS t(id, name)""",
     "DROP MATERIALIZED LAKE VIEW IF EXISTS silver.products_with_sales;",
 ]
 
+# Shapes from end-to-end MLV scenarios: medallion and diamond pipelines, query forms
+# that Fabric refreshes incrementally or fully, cross-schema and cross-lakehouse names,
+# schema-less one-part names and schema-compatible replacement.
+SCENARIOS = [
+    """CREATE MATERIALIZED LAKE VIEW silver.customer_orders
+(CONSTRAINT known_customer CHECK (customer_id <= 1000) ON MISMATCH DROP)
+PARTITIONED BY (customer_id)
+AS SELECT c.id AS customer_id, c.name AS customer_name, o.id AS order_id, o.amount
+FROM bronze.customers c JOIN bronze.orders o ON c.id = o.customer_id""",
+    """CREATE MATERIALIZED LAKE VIEW gold.customer_value AS
+WITH totals AS (
+    SELECT customer_id, COUNT(*) AS orders, SUM(amount) AS total
+    FROM silver.customer_orders GROUP BY customer_id HAVING SUM(amount) > 0
+)
+SELECT t.customer_id, t.orders, t.total, r.region
+FROM totals t
+JOIN silver.customer_regions r ON r.customer_id = t.customer_id
+LEFT SEMI JOIN silver.active_customers a ON a.customer_id = t.customer_id
+WHERE t.customer_id IN (SELECT customer_id FROM silver.customer_orders)""",
+    """CREATE MATERIALIZED LAKE VIEW gold.refresh_fallbacks AS
+SELECT o.customer_id, AVG(o.amount) AS average_amount, COLLECT_LIST(o.id) AS order_ids,
+    ROW_NUMBER() OVER (ORDER BY o.customer_id) AS position, rand() AS sample
+FROM bronze.orders o
+RIGHT JOIN bronze.customers c ON c.id = o.customer_id
+FULL OUTER JOIN bronze.regions r ON r.customer_id = c.id
+GROUP BY o.customer_id""",
+    """CREATE MATERIALIZED LAKE VIEW `Sales Workspace`.`sales-lake`.silver.orders_by_region AS
+SELECT r.region, SUM(o.amount) AS total
+FROM `Sales Workspace`.`raw-lake`.bronze.orders o
+JOIN reference_lake.dbo.regions r ON r.customer_id = o.customer_id
+GROUP BY r.region""",
+    "CREATE MATERIALIZED LAKE VIEW customer_mlv AS "
+    "SELECT id, name, age FROM customer WHERE age >= 30",
+    "CREATE MATERIALIZED LAKE VIEW dbo.customer_ages AS SELECT age, COUNT(*) AS customers "
+    "FROM `Sales Workspace`.`schema-less-lake`.dbo.customer_mlv GROUP BY age",
+    "CREATE OR REPLACE MATERIALIZED LAKE VIEW dbo.scaled AS SELECT id * 10 AS id FROM dbo.src",
+    "REFRESH MATERIALIZED LAKE VIEW customer_mlv",
+    "REFRESH MATERIALIZED LAKE VIEW `Sales Workspace`.`sales-lake`.silver.orders_by_region",
+]
+
 OPTIONS = f"OPTIONS ('format'='csv', 'path'='{FILES}/o/')"
 UNSUPPORTED = [
     "CREATE MATERIALIZED LAKE VIEW",
@@ -271,7 +311,7 @@ class MaterializedViewSpark(NamespaceSpark):
         return super().sql(query)
 
 
-@pytest.mark.parametrize("query", SUPPORTED)
+@pytest.mark.parametrize("query", SUPPORTED + SCENARIOS)
 def test_documented_sql_preserved_and_replayed(query: str) -> None:
     preview = compile_materialized_view_sql(query)
     assert preview is not None
@@ -383,7 +423,46 @@ GRAMMAR_REJECTED = [
     "CREATE MATERIALIZED LAKE VIEW v SCHEDULE EVERY 5 MINUTES AS SELECT 1 AS a",
     "CREATE MATERIALIZED LAKE VIEW v USING OneLake_Files "
     f"OPTIONS ('format'='csv', 'path'='{FILES}/o/', 'mode'='PERMISSIVE')",
+    # Not in the public OneLake_Files reference; Fabric decides when pass-through is on.
+    "CREATE MATERIALIZED LAKE VIEW v USING OneLake_Files "
+    f"OPTIONS ('format'='json', 'path'='{FILES}/events/')",
+    "CREATE MATERIALIZED LAKE VIEW v USING OneLake_Files "
+    f"OPTIONS ('format'='csv', 'path'='{FILES}/o/', 'samplingRatio'='0.5')",
 ]
+
+
+METRICS = StructType.fromJson({"type": "struct", "fields": [
+    {"name": "metric_name", "type": "string", "nullable": True, "metadata": {}},
+    {"name": "metric_value", "type": "string", "nullable": True, "metadata": {}},
+]})
+
+
+class RefreshMetricsSpark(MaterializedViewSpark):
+    def sql(self, query: str) -> Any:
+        if query.upper().startswith(("REFRESH", "CREATE")) and "MATERIALIZED" in query.upper():
+            self.calls.append(("sql", query))
+            return Frame(METRICS, [
+                {"metric_name": "RefreshPolicy", "metric_value": "IncrementalRefresh"},
+                {"metric_name": "TotalRowsProcessed", "metric_value": "1"},
+                {"metric_name": "TotalRowsDropped", "metric_value": "0"},
+            ])
+        return super().sql(query)
+
+
+@pytest.mark.parametrize("query", [
+    "REFRESH MATERIALIZED LAKE VIEW silver.orders",
+    SCENARIOS[0],
+])
+def test_fabric_refresh_metrics_reach_the_client_once(setup: Any, query: str) -> None:
+    remote = RefreshMetricsSpark()
+    with connection(setup, remote, 5) as spark:
+        result = spark.sql(query)
+        rows = result.collect()
+        assert [sorted(row.asDict()) for row in rows] == [["metric_name", "metric_value"]] * 3
+        metrics = {row.metric_name: row.metric_value for row in rows}
+        assert metrics["RefreshPolicy"] == "IncrementalRefresh"
+        assert result.collect() == rows
+    assert remote.calls.count(("sql", query)) == 1
 
 
 @pytest.mark.parametrize("query", GRAMMAR_REJECTED)

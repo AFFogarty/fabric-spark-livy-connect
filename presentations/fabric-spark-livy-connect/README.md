@@ -11,6 +11,11 @@ distinguishes three streaming contracts, and slide 13 closes with scope and
 qualification limits. The deck is a supported-subset overview, not full Spark Connect parity.
 Use the [API guide](../../docs/api-guide.md#supported-scope) for exact coverage.
 
+The visual deck retains its December 18 dev8 snapshot. The current dev9 handoff
+adds redacted MLV condition hints, four-part batch SQL write names and expanded
+MLV scenarios; see the current [API guide](../../docs/api-guide.md#fabric-materialized-lake-views).
+No new live validation is performed for either refresh.
+
 **Current dev8 story:** `livy_client="sdk"` is the default; custom is an explicit
 fresh-session fallback, never automatic retry. SDP is opt-in and uses the existing
 Fabric Livy driver, not a hosted Connect server. **No dev8 live tests were run:
@@ -79,12 +84,12 @@ the repository root in a dedicated environment:
 
 ```powershell
 python -m pip install .\dist\microsoft_fabric_livy-0.1.0.dev2-py3-none-any.whl
-python -m pip install .\dist\fabric_spark_livy_connect-1.0.1.dev8-py3-none-any.whl
+python -m pip install .\dist\fabric_spark_livy_connect-1.0.1.dev9-py3-none-any.whl
 python -m pip check
 ```
 
 Other dependencies still download from the configured index; this is not a
-complete offline bundle. The connector's `1.0.1.dev8` development candidate is not an
+complete offline bundle. The connector's `1.0.1.dev9` development candidate is not an
 official Microsoft release or a new PyPI publication. Source identity and upgrades are in
 the [SDK guide](../../docs/installation.md#fabric-livy-sdk-default).
 
